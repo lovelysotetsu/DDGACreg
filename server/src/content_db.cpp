@@ -203,6 +203,13 @@ bool ContentDb::EnsureSchema()
         "  updated_at INTEGER NOT NULL,"
         "  PRIMARY KEY (player_id, command)"
         ");"
+        "CREATE TABLE IF NOT EXISTS meister_rewards ("
+        "  player_id INTEGER NOT NULL,"
+        "  playlog_id INTEGER NOT NULL,"
+        "  amount INTEGER NOT NULL,"
+        "  created_at INTEGER NOT NULL,"
+        "  PRIMARY KEY (player_id, playlog_id)"
+        ");"
         "CREATE TABLE IF NOT EXISTS missions ("
         "  player_id INTEGER NOT NULL,"
         "  mission INTEGER NOT NULL,"
@@ -313,7 +320,7 @@ PlayerRow ContentDb::LoadPlayer(int64_t id)
     const char* sql =
         "SELECT p.id, p.name, p.title_name, p.title_ruby, p.title_description,"
         "       p.title_id, p.title_type, p.title_category, p.title_rank, p.title_train_line, p.title_year,"
-        "       d.credit, d.service_credit, d.web_point, d.total_web_point, d.meister_point,"
+        "       d.credit, d.service_credit, d.web_point, d.total_web_point, d.meister_point, d.total_meister_point,"
         "       d.mileage, d.playlog_id, d.config_json,"
         "       d.bgm_volume, d.driver_volume, d.conductor_volume, d.inside_volume, d.companion_volume,"
         "       d.change_customize, d.registered_web, d.latest_login_at "
@@ -340,17 +347,18 @@ PlayerRow ContentDb::LoadPlayer(int64_t id)
         row.webPoint = sqlite3_column_int(stmt, 13);
         row.totalWebPoint = sqlite3_column_int(stmt, 14);
         row.meisterPoint = sqlite3_column_int(stmt, 15);
-        row.mileage = sqlite3_column_int(stmt, 16);
-        row.playlogId = sqlite3_column_int64(stmt, 17);
-        row.configJson = ColumnText(stmt, 18);
-        row.bgmVolume = sqlite3_column_double(stmt, 19);
-        row.driverVolume = sqlite3_column_double(stmt, 20);
-        row.conductorVolume = sqlite3_column_double(stmt, 21);
-        row.insideVolume = sqlite3_column_double(stmt, 22);
-        row.companionVolume = sqlite3_column_double(stmt, 23);
-        row.changeCustomize = sqlite3_column_int(stmt, 24) != 0;
-        row.registeredWeb = sqlite3_column_int(stmt, 25) != 0;
-        row.latestLoginAt = ColumnText(stmt, 26);
+        row.totalMeisterPoint = sqlite3_column_int(stmt, 16);
+        row.mileage = sqlite3_column_int(stmt, 17);
+        row.playlogId = sqlite3_column_int64(stmt, 18);
+        row.configJson = ColumnText(stmt, 19);
+        row.bgmVolume = sqlite3_column_double(stmt, 20);
+        row.driverVolume = sqlite3_column_double(stmt, 21);
+        row.conductorVolume = sqlite3_column_double(stmt, 22);
+        row.insideVolume = sqlite3_column_double(stmt, 23);
+        row.companionVolume = sqlite3_column_double(stmt, 24);
+        row.changeCustomize = sqlite3_column_int(stmt, 25) != 0;
+        row.registeredWeb = sqlite3_column_int(stmt, 26) != 0;
+        row.latestLoginAt = ColumnText(stmt, 27);
         if (row.latestLoginAt.empty())
             row.latestLoginAt = "0";
     }
@@ -376,6 +384,7 @@ bool ContentDb::EnsureContent()
     const char* dataCols[][2] = {
         {"total_web_point", "INTEGER NOT NULL DEFAULT 0"},
         {"meister_point", "INTEGER NOT NULL DEFAULT 0"},
+        {"total_meister_point", "INTEGER NOT NULL DEFAULT 0"},
         {"bgm_volume", "REAL NOT NULL DEFAULT 1"},
         {"driver_volume", "REAL NOT NULL DEFAULT 1"},
         {"conductor_volume", "REAL NOT NULL DEFAULT 1"},
@@ -508,6 +517,37 @@ bool ContentDb::TopUpMeisterPoint(int64_t playerId, int minimum)
     const bool ok = sqlite3_step(stmt) == SQLITE_DONE;
     sqlite3_finalize(stmt);
     return ok;
+}
+
+bool ContentDb::AwardMeisterPoints(int64_t playerId, int64_t playlogId, int amount)
+{
+    if (playerId <= 0 || playlogId <= 0 || amount <= 0)
+        return false;
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db_,
+        "INSERT OR IGNORE INTO meister_rewards (player_id, playlog_id, amount, created_at) VALUES (?, ?, ?, ?);",
+        -1, &stmt, nullptr) != SQLITE_OK)
+        return false;
+    sqlite3_bind_int64(stmt, 1, playerId);
+    sqlite3_bind_int64(stmt, 2, playlogId);
+    sqlite3_bind_int(stmt, 3, amount);
+    sqlite3_bind_int64(stmt, 4, NowMs());
+    const bool inserted = sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db_) > 0;
+    sqlite3_finalize(stmt);
+    if (!inserted)
+        return false; // This playlog has already received its GMP award.
+
+    stmt = nullptr;
+    if (sqlite3_prepare_v2(db_,
+        "UPDATE player_data SET meister_point = meister_point + ?, total_meister_point = total_meister_point + ? WHERE player_id = ?;",
+        -1, &stmt, nullptr) != SQLITE_OK)
+        return false;
+    sqlite3_bind_int(stmt, 1, amount);
+    sqlite3_bind_int(stmt, 2, amount);
+    sqlite3_bind_int64(stmt, 3, playerId);
+    const bool updated = sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db_) > 0;
+    sqlite3_finalize(stmt);
+    return updated;
 }
 
 PlayerRow ContentDb::PlayerById(int64_t id)
