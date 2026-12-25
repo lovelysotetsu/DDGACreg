@@ -665,13 +665,13 @@ std::string ResultRankJson(const Fields& fields, bool mission)
         if (i) out += ',';
         const int grade = GradeIndex(JsonInt(JsonLookup(score, keys[i]), 0),
                                      JsonInt(JsonLookup(maximum, keys[i]), 0));
-        out += std::string("\\\"") + keys[i] + "\\":\\\"" + GradeName(grade) + "\\\"";
+        out += std::string("\"") + keys[i] + "\":\"" + GradeName(grade) + "\"";
     }
     if (mission)
-        out += ",\\\"DelayRecoveryTime\\\":\\\"D\\\"";
+        out += ",\"DelayRecoveryTime\":\"D\"";
     const int total = GradeIndex(JsonInt(JsonLookup(score, "Total"), 0),
                                  JsonInt(JsonLookup(maximum, "Total"), 0));
-    out += std::string(",\\\"Total\\\":\\\"") + GradeName(total) + "\\\"}";
+    out += std::string(",\"Total\":\"") + GradeName(total) + "\"}";
     return out;
 }
 
@@ -878,15 +878,15 @@ const char* kMissionClear =
 std::string GameResultJson(const Fields& fields)
 {
     const bool cleared = ResultGrade(fields) >= 1;
-    return std::string("{\\\"rank\\\":") + ResultRankJson(fields, false)
-        + ",\\\"clear_flag\\\":" + (cleared ? "true}" : "false}");
+    return std::string("{\"rank\":") + ResultRankJson(fields, false)
+        + ",\"clear_flag\":" + (cleared ? "true}" : "false}");
 }
 
 std::string MissionResultJson(const Fields& fields, bool openHigh, bool clMission)
 {
-    return std::string("{\\\"rank\\\":") + ResultRankJson(fields, true) + ",\\\"clear\\\":" + kMissionClear
-        + ",\\\"open_high\\\":" + (openHigh ? "true" : "false")
-        + ",\\\"cl_mission\\\":" + (clMission ? "true" : "false") + "}";
+    return std::string("{\"rank\":") + ResultRankJson(fields, true) + ",\"clear\":" + kMissionClear
+        + ",\"open_high\":" + (openHigh ? "true" : "false")
+        + ",\"cl_mission\":" + (clMission ? "true" : "false") + "}";
 }
 
 std::string GameTotalJson(ContentDb& db, int64_t playerId)
