@@ -124,3 +124,6 @@ The DLL runs the cabinet's NESYS service inside the game and sends the game's HT
 - `[Stream] Enabled` — raises the cabinet's per-frame load and streaming caps, and turns off the game's extra DWM vsync wait. `Enabled=0` leaves those caps alone.
 - `[Card]` — `Key` (default `P`) taps the card while the game is reading; a press up to 3 seconds earlier also counts. `Id` is the 16-character card and must start with `707` or `709`.
 - `[Layout]`, `[Source]`, `[Touch]`, `[Hotkeys]`, and `[TouchPanelWindow]` are DDGUltrawide settings. Comments in `config.ini` describe them.
+
+
+Windows x64 CI is configured to run on pull requests and can be manually dispatched.
