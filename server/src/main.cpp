@@ -538,6 +538,8 @@ std::string PlayerJson(ContentDb& db, const PlayerRow& player, bool exist, const
         + ",\"meister_point\":" + std::to_string(player.meisterPoint)
         + ",\"total_meister_point\":" + std::to_string(player.totalMeisterPoint)
         + ",\"meister_rank\":" + std::to_string(MeisterRankFromTotal(player.totalMeisterPoint))
+        + ",\"meister\":{\"meister_rank\":" + std::to_string(MeisterRankFromTotal(player.totalMeisterPoint))
+        + ",\"wappen\":[],\"limited_open\":[],\"event\":[],\"condition_1\":0,\"condition_2\":0,\"condition_3\":0,\"condition_4\":0,\"condition_5\":0}"
         + ",\"latest_login_at\":\"" + JsonEscape(player.latestLoginAt) + "\""
         + ",\"web_point_limit\":99999,\"game_version\":\"5.80.02\""
         + ",\"playlog_id\":" + std::to_string(player.playlogId)
@@ -938,6 +940,7 @@ std::string GameTotalJson(ContentDb& db, const Fields& fields, int previousMeist
         + ",\"total_meister_point\":" + std::to_string(player.totalMeisterPoint)
         + ",\"prev_meister_rank\":" + std::to_string(previousMeisterRank)
         + ",\"meister_rank\":" + std::to_string(MeisterRankFromTotal(player.totalMeisterPoint))
+        + ",\"meister_rankup_reward\":[]"
         + ",\"meister_rank_up\":" + (MeisterRankFromTotal(player.totalMeisterPoint) > previousMeisterRank ? "true}" : "false}");
 }
 
