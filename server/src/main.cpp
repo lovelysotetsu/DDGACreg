@@ -764,6 +764,10 @@ UnlockOutcome RecordFinishedMission(ContentDb& db, const Fields& fields, const S
                 break;
         }
     }
+    // A result for a mission/difficulty not present on this card must never
+    // manufacture progression rows.
+    if (!matched)
+        return outcome;
 
     MissionRow result = MissionResultFromBody(fields);
     result.difficulty = difficulty;
@@ -922,13 +926,14 @@ std::string MissionResultJson(const Fields& fields, bool openHigh, bool clMissio
         + ",\"cl_mission\":" + (clMission ? "true" : "false") + "}";
 }
 
-std::string GameTotalJson(ContentDb& db, int64_t playerId, int previousMeisterRank)
+std::string GameTotalJson(ContentDb& db, const Fields& fields, int previousMeisterRank)
 {
-    // sub_140214D50 reads these fields. Nested parsers after meister_point were not
-    // recovered, so those keys are omitted. Mileage and meister come from the player row.
-    const PlayerRow player = db.PlayerById(playerId);
-    return std::string("{\"rank\":") + kRunRank
-        + ",\"clear_flag\":true,\"high_score\":false,\"realmode\":false,\"change_title\":false"
+    // The total-result parser consumes score grades, GMP, mileage and rank-up status.
+    const PlayerRow player = db.PlayerById(fields.playerId);
+    const bool cleared = ResultGrade(fields) >= 1;
+    return std::string("{\"rank\":") + ResultRankJson(fields, false)
+        + ",\"clear_flag\":" + (cleared ? "true" : "false")
+        + ",\"high_score\":false,\"realmode\":false,\"change_title\":false"
         + ",\"driver_rank\":0,\"exp_mileage\":" + std::to_string(player.mileage)
         + ",\"meister_point\":" + std::to_string(player.meisterPoint)
         + ",\"total_meister_point\":" + std::to_string(player.totalMeisterPoint)
@@ -1052,7 +1057,7 @@ std::string Dispatch(ContentDb& db, const std::string& command, const Fields& fi
             db.AwardMeisterPoints(fields.playerId, fields.playlogId, MeisterReward(fields));
         db.SaveCommandBody(fields.playerId, command, fields.body);
         if (command == "gametotalresult")
-            return GameTotalJson(db, fields.playerId, previousRank);
+            return GameTotalJson(db, fields, previousRank);
         return PlayerJson(db, db.PlayerById(fields.playerId), true);
     }
     if (command == "playend") {
