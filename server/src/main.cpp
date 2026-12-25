@@ -777,16 +777,15 @@ UnlockOutcome RecordFinishedMission(ContentDb& db, const Fields& fields, const S
     if (!cleared)
         return outcome;
 
-    if (difficulty < kDifficultyCount - 1) {
-        db.UnlockMission(fields.playerId, fields.missionId, difficulty + 1);
-        outcome.openHigh = true;
-    }
+    if (difficulty < kDifficultyCount - 1)
+        outcome.openHigh = db.UnlockMission(fields.playerId, fields.missionId, difficulty + 1);
+
     const int next = NextMissionOnLine(fields.missionId);
     if (next > 0) {
-        db.UnlockMission(fields.playerId, next, 0);
+        bool added = db.UnlockMission(fields.playerId, next, 0);
         if (difficulty > 0)
-            db.UnlockMission(fields.playerId, next, difficulty);
-        outcome.clMission = true;
+            added = db.UnlockMission(fields.playerId, next, difficulty) || added;
+        outcome.clMission = added;
     }
     return outcome;
 }
