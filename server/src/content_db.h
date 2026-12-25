@@ -24,6 +24,7 @@ struct PlayerRow {
     int webPoint = 0;
     int totalWebPoint = 0;
     int meisterPoint = 0;
+    int totalMeisterPoint = 0;
     int mileage = 0;
     int64_t playlogId = 0;
     std::string configJson;
@@ -147,6 +148,8 @@ public:
     PlayerRow PurchaseItem(int64_t playerId, int lineupId, int num, bool& bought);
     // Raises meister_point to `minimum` when it is lower.
     bool TopUpMeisterPoint(int64_t playerId, int minimum);
+    // Awards shop currency once per playlog and tracks lifetime GMP separately.
+    bool AwardMeisterPoints(int64_t playerId, int64_t playlogId, int amount);
     // replaceBadges clears the equipped badge rows before inserting `badges`.
     // resetWappen clears equipped wappen. playerbadge sends both.
     bool SetBadges(int64_t playerId, const std::vector<BadgeEquip>& badges, bool replaceBadges, bool resetWappen);
