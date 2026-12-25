@@ -209,6 +209,7 @@ constexpr CardRoute kCardRoutes[] = {
     {27, "gamestart"},
     {28, "gameresult"},
     {29, "gametotalresult"},
+    {10, "ranking"},
     {30, "getmissionranking"},
     {31, "getstoremileageranking"},
     {40, "machineunlock"},
