@@ -66,6 +66,14 @@ jobs:
             throw "Release zip entries are wrong. unexpected=[$($unexpected -join ', ')] missing=[$($missing -join ', ')]"
           }
 
+      - name: Upload Windows build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DDGACreg-windows
+          path: DDGACreg-windows.zip
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Publish the GitHub Release
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         shell: bash
