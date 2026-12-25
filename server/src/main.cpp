@@ -509,6 +509,9 @@ SoundConfig ParseSound(const std::string& body, bool& present)
     return sound;
 }
 
+int MeisterRankFromTotal(int total);
+int ResultGrade(const Fields& fields);
+
 std::string PlayerJson(ContentDb& db, const PlayerRow& player, bool exist, const std::string& extraFields = {})
 {
     if (!exist || !player.found)
