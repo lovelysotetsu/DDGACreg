@@ -625,11 +625,62 @@ std::string MissionFields(const std::vector<MissionRow>& rows)
 
 // gameresult and gamemissionresult carry the mission, the difficulty and the
 // score blocks. Anything missing stays zero so a partial body still records.
+int GradeIndex(double score, double maximum)
+{
+    if (maximum <= 0.0 || score <= 0.0) return 0;
+    const double ratio = score / maximum;
+    if (ratio >= 0.95) return 5;
+    if (ratio >= 0.85) return 4;
+    if (ratio >= 0.70) return 3;
+    if (ratio >= 0.60) return 2;
+    if (ratio >= 0.50) return 1;
+    return 0;
+}
+
+const char* GradeName(int grade)
+{
+    static const char* names[] = {"D", "C", "B", "A", "S", "SS"};
+    return names[grade < 0 ? 0 : (grade > 5 ? 5 : grade)];
+}
+
+int ResultGrade(const Fields& fields)
+{
+    std::string score, maximum;
+    if (!JsonExtract(fields.body, "score", score) ||
+        !JsonExtract(fields.body, "max_score", maximum))
+        return 0;
+    return GradeIndex(JsonInt(JsonLookup(score, "Total"), 0),
+                      JsonInt(JsonLookup(maximum, "Total"), 0));
+}
+
+std::string ResultRankJson(const Fields& fields, bool mission)
+{
+    std::string score, maximum;
+    JsonExtract(fields.body, "score", score);
+    JsonExtract(fields.body, "max_score", maximum);
+    const char* keys[] = {"StopPoint", "ArrivalTime", "SafetyOperation",
+                          "SpeedRegulation", "TechnicalSkill"};
+    std::string out = "{";
+    for (int i = 0; i < 5; ++i) {
+        if (i) out += ',';
+        const int grade = GradeIndex(JsonInt(JsonLookup(score, keys[i]), 0),
+                                     JsonInt(JsonLookup(maximum, keys[i]), 0));
+        out += std::string("\\\"") + keys[i] + "\\":\\\"" + GradeName(grade) + "\\\"";
+    }
+    if (mission)
+        out += ",\\\"DelayRecoveryTime\\\":\\\"D\\\"";
+    const int total = GradeIndex(JsonInt(JsonLookup(score, "Total"), 0),
+                                 JsonInt(JsonLookup(maximum, "Total"), 0));
+    out += std::string(",\\\"Total\\\":\\\"") + GradeName(total) + "\\\"}";
+    return out;
+}
+
 MissionRow MissionResultFromBody(const Fields& fields)
 {
     MissionRow row;
     row.mission = fields.missionId;
     row.difficulty = fields.difficulty;
+    row.rank = ResultGrade(fields) + 1;
     std::string block;
     if (JsonExtract(fields.body, "score", block))
         row.totalScore = JsonInt(JsonLookup(block, "Total"), 0);
@@ -683,16 +734,20 @@ UnlockOutcome RecordFinishedMission(ContentDb& db, const Fields& fields, const S
 
     MissionRow result = MissionResultFromBody(fields);
     result.difficulty = difficulty;
-    db.RecordMissionResult(fields.playerId, result, true);
+    // Only C or better advances the card. D still records the play and score.
+    const bool cleared = ResultGrade(fields) >= 1;
+    db.RecordMissionResult(fields.playerId, result, cleared);
+    if (!cleared)
+        return outcome;
 
-    if (difficulty < kDifficultyCount) {
+    if (difficulty < kDifficultyCount - 1) {
         db.UnlockMission(fields.playerId, fields.missionId, difficulty + 1);
         outcome.openHigh = true;
     }
     const int next = NextMissionOnLine(fields.missionId);
     if (next > 0) {
-        db.UnlockMission(fields.playerId, next, 1);
-        if (difficulty > 1)
+        db.UnlockMission(fields.playerId, next, 0);
+        if (difficulty > 0)
             db.UnlockMission(fields.playerId, next, difficulty);
         outcome.clMission = true;
     }
@@ -820,18 +875,18 @@ const char* kMissionClear =
     "{\"StopPoint\":false,\"ArrivalTime\":false,\"SafetyOperation\":false,"
     "\"SpeedRegulation\":false,\"TechnicalSkill\":false,\"DelayRecoveryTime\":false,\"Total\":false}";
 
-std::string GameResultJson()
+std::string GameResultJson(const Fields& fields)
 {
-    // sub_140214080 reads rank grade strings and clear_flag. Grades are SS/S/A/B/C.
-    return std::string("{\"rank\":") + kRunRank + ",\"clear_flag\":true}";
+    const bool cleared = ResultGrade(fields) >= 1;
+    return std::string("{\\\"rank\\\":") + ResultRankJson(fields, false)
+        + ",\\\"clear_flag\\\":" + (cleared ? "true}" : "false}");
 }
 
-std::string MissionResultJson(bool openHigh, bool clMission)
+std::string MissionResultJson(const Fields& fields, bool openHigh, bool clMission)
 {
-    // sub_1402122A0 reads rank grade strings, a clear bool object, open_high, and cl_mission.
-    return std::string("{\"rank\":") + kMissionRank + ",\"clear\":" + kMissionClear
-        + ",\"open_high\":" + (openHigh ? "true" : "false")
-        + ",\"cl_mission\":" + (clMission ? "true" : "false") + "}";
+    return std::string("{\\\"rank\\\":") + ResultRankJson(fields, true) + ",\\\"clear\\\":" + kMissionClear
+        + ",\\\"open_high\\\":" + (openHigh ? "true" : "false")
+        + ",\\\"cl_mission\\\":" + (clMission ? "true" : "false") + "}";
 }
 
 std::string GameTotalJson(ContentDb& db, int64_t playerId)
@@ -949,7 +1004,7 @@ std::string Dispatch(ContentDb& db, const std::string& command, const Fields& fi
         db.ApplyProgress(fields.playerId, fields.body);
         db.SaveCommandBody(fields.playerId, command, fields.body);
         if (command == "gameresult")
-            return GameResultJson();
+            return GameResultJson(fields);
         return PlayerJson(db, db.PlayerById(fields.playerId), true);
     }
     if (command == "gametotalresult" || command == "totalresult") {
@@ -968,7 +1023,7 @@ std::string Dispatch(ContentDb& db, const std::string& command, const Fields& fi
         const UnlockOutcome outcome = RecordFinishedMission(db, fields, options);
         db.ApplyProgress(fields.playerId, fields.body);
         db.SaveCommandBody(fields.playerId, command, fields.body);
-        return MissionResultJson(outcome.openHigh, outcome.clMission);
+        return MissionResultJson(fields, outcome.openHigh, outcome.clMission);
     }
     if (command == "getmissionranking" || command == "ranking" || command == "getstoremileageranking"
         || command == "ranking_reward") {
