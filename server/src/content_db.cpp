@@ -523,31 +523,47 @@ bool ContentDb::AwardMeisterPoints(int64_t playerId, int64_t playlogId, int amou
 {
     if (playerId <= 0 || playlogId <= 0 || amount <= 0)
         return false;
+
+    // The idempotency row and both balances must commit together. Otherwise a
+    // failed balance update could leave a reward marked as paid forever.
+    if (!Exec(db_, "BEGIN IMMEDIATE;"))
+        return false;
+
     sqlite3_stmt* stmt = nullptr;
     if (sqlite3_prepare_v2(db_,
         "INSERT OR IGNORE INTO meister_rewards (player_id, playlog_id, amount, created_at) VALUES (?, ?, ?, ?);",
-        -1, &stmt, nullptr) != SQLITE_OK)
+        -1, &stmt, nullptr) != SQLITE_OK) {
+        Exec(db_, "ROLLBACK;");
         return false;
+    }
     sqlite3_bind_int64(stmt, 1, playerId);
     sqlite3_bind_int64(stmt, 2, playlogId);
     sqlite3_bind_int(stmt, 3, amount);
     sqlite3_bind_int64(stmt, 4, NowMs());
     const bool inserted = sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db_) > 0;
     sqlite3_finalize(stmt);
-    if (!inserted)
+    if (!inserted) {
+        Exec(db_, "ROLLBACK;");
         return false; // This playlog has already received its GMP award.
+    }
 
     stmt = nullptr;
     if (sqlite3_prepare_v2(db_,
         "UPDATE player_data SET meister_point = meister_point + ?, total_meister_point = total_meister_point + ? WHERE player_id = ?;",
-        -1, &stmt, nullptr) != SQLITE_OK)
+        -1, &stmt, nullptr) != SQLITE_OK) {
+        Exec(db_, "ROLLBACK;");
         return false;
+    }
     sqlite3_bind_int(stmt, 1, amount);
     sqlite3_bind_int(stmt, 2, amount);
     sqlite3_bind_int64(stmt, 3, playerId);
     const bool updated = sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db_) > 0;
     sqlite3_finalize(stmt);
-    return updated;
+    if (!updated) {
+        Exec(db_, "ROLLBACK;");
+        return false;
+    }
+    return Exec(db_, "COMMIT;");
 }
 
 PlayerRow ContentDb::PlayerById(int64_t id)
