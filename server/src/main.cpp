@@ -1022,7 +1022,6 @@ std::string Dispatch(ContentDb& db, const std::string& command, const Fields& fi
         // rows. Declining the request makes the card's mission refresh fail;
 
         return "{\"mission_value\":[]}";
-        return "{\\"mission_value\\":[]}"; 
     }
     if (command == "machineunlock") {
         // CardUpdateType 40 (machine_unlock). The game marks the cabinet
