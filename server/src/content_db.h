@@ -24,6 +24,7 @@ struct PlayerRow {
     int webPoint = 0;
     int totalWebPoint = 0;
     int meisterPoint = 0;
+    int totalMeisterPoint = 0;
     int mileage = 0;
     int64_t playlogId = 0;
     std::string configJson;
@@ -55,6 +56,21 @@ struct ShopLine {
 struct ItemCount {
     int itemId = 0;
     int num = 0;
+};
+
+// One mission/difficulty the card has earned, with its best result. The wire
+// form is [mission, difficulty, play, clear, rank, total, near, perfect,
+// perfect double] -- the same shape the game asks for at login.
+struct MissionRow {
+    int mission = 0;
+    int difficulty = 1;
+    int playCount = 0;
+    int clearCount = 0;
+    int rank = 1;
+    int totalScore = 0;
+    int nearStop = 0;
+    int perfectStop = 0;
+    int perfectDouble = 0;
 };
 
 struct BadgeEquip {
@@ -132,6 +148,8 @@ public:
     PlayerRow PurchaseItem(int64_t playerId, int lineupId, int num, bool& bought);
     // Raises meister_point to `minimum` when it is lower.
     bool TopUpMeisterPoint(int64_t playerId, int minimum);
+    // Awards shop currency once per playlog and tracks lifetime GMP separately.
+    bool AwardMeisterPoints(int64_t playerId, int64_t playlogId, int amount);
     // replaceBadges clears the equipped badge rows before inserting `badges`.
     // resetWappen clears equipped wappen. playerbadge sends both.
     bool SetBadges(int64_t playerId, const std::vector<BadgeEquip>& badges, bool replaceBadges, bool resetWappen);
@@ -142,6 +160,16 @@ public:
     // Copies documented player fields that are present in a request body:
     // name, title, tims, mileage / exp_mileage, meister_point, information.
     bool ApplyProgress(int64_t playerId, const std::string& body);
+    // Missions the card has earned, ordered by mission then difficulty.
+    std::vector<MissionRow> Missions(int64_t playerId) const;
+    // A card with no missions starts on the arcade's beginner set: the first
+    // mission of every line at the easiest difficulty.
+    bool SeedStarterMissions(int64_t playerId);
+    // Records one finished run and keeps the best counters. clear bumps
+    // clear_count, so a repeat run does not unlock anything new.
+    bool RecordMissionResult(int64_t playerId, const MissionRow& result, bool clear);
+    // Adds a mission/difficulty to the card. True when it was not there before.
+    bool UnlockMission(int64_t playerId, int mission, int difficulty);
     // Raw JSON for a command whose response field list is not recovered.
     bool SaveCommandBody(int64_t playerId, const std::string& command, const std::string& body);
     std::string LoadCommandBody(int64_t playerId, const std::string& command);
