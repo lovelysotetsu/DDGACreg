@@ -608,6 +608,12 @@ int LineOfMission(int mission)
     return prefix == 0 ? 1 : prefix;
 }
 
+bool CatalogContains(int mission)
+{
+    return std::binary_search(
+        std::begin(kGameMissionNumbers), std::end(kGameMissionNumbers), mission);
+}
+
 // The next mission on the same line, in the order the line screen lists them.
 int NextMissionOnLine(int mission)
 {
