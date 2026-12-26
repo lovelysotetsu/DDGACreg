@@ -984,7 +984,7 @@ std::string Dispatch(ContentDb& db, const std::string& command, const Fields& fi
         // ignores an incoming zero-row table and preserves those built-in
         // rows. Declining the request makes the card's mission refresh fail;
 
-        // returning mission_value data would overwrite the built-in strings.
+        return "{\"mission_value\":[]}";
         return "{\\"mission_value\\":[]}"; 
     }
     if (command == "machineunlock") {
