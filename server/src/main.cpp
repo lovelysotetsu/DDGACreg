@@ -617,7 +617,7 @@ std::string MissionFields(const std::vector<MissionRow>& rows)
     for (const MissionRow& row : rows) {
         if (playable.size() > 1)
             playable += ',';
-        playable += "[" + std::to_string(row.mission) + "," + std::to_string(row.difficulty) + ","
+        playable += "[" + std::to_string(row.mission) + "," + std::to_string(row.difficulty + 1) + ","
             + std::to_string(row.playCount) + "," + std::to_string(row.clearCount) + ","
             + std::to_string(row.rank) + "," + std::to_string(row.totalScore) + ","
             + std::to_string(row.nearStop) + "," + std::to_string(row.perfectStop) + ","
