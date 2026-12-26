@@ -978,11 +978,13 @@ std::string Dispatch(ContentDb& db, const std::string& command, const Fields& fi
         return PlayerJson(db, db.PlayerById(fields.playerId), true);
     }
     if (command == "mission") {
-        // sub_14022E120 / ApplyMissionData (sub_1401C6C60) replace a line's
-        // rows. A result other than 1 keeps the missions built into the game.
-        // The catalog body only carried mission_value, so the replace cleared
-        // the strings the line screen needs and Yamanote returned empty.
-        throw std::invalid_argument("mission stays on the built-in catalog");
+        // The cabinet's built-in MissionData already contains the full line
+        // catalog and its localized station strings. Return a successful,
+        // deliberately empty overlay: version.dll's ApplyMissionData hook
+        // ignores an incoming zero-row table and preserves those built-in
+        // rows. Declining the request makes the card's mission refresh fail;
+        // returning mission_value data would overwrite the built-in strings.
+        return "{\\"mission_value\\":[]}"; 
     }
     if (command == "machineunlock") {
         // CardUpdateType 40 (machine_unlock). The game marks the cabinet
@@ -1055,8 +1057,14 @@ std::string Dispatch(ContentDb& db, const std::string& command, const Fields& fi
         const PlayerRow before = db.PlayerById(fields.playerId);
         const int previousRank = MeisterRankFromTotal(before.totalMeisterPoint);
         db.ApplyProgress(fields.playerId, fields.body);
-        if (command == "gametotalresult" && fields.playlogId > 0)
-            db.AwardMeisterPoints(fields.playerId, fields.playlogId, MeisterReward(fields));
+        if (command == "gametotalresult") {
+            // Some client builds omit playlog_id from the settlement body.
+            // GameStart has already advanced the persisted playlog id, so use
+            // that stable per-run id as the idempotency key in that case.
+            const int64_t awardPlaylogId = fields.playlogId > 0
+                ? fields.playlogId : before.playlogId;
+            db.AwardMeisterPoints(fields.playerId, awardPlaylogId, MeisterReward(fields));
+        }
         db.SaveCommandBody(fields.playerId, command, fields.body);
         if (command == "gametotalresult")
             return GameTotalJson(db, fields, previousRank);
