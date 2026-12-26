@@ -564,17 +564,33 @@ std::string PlayerJson(ContentDb& db, const PlayerRow& player, bool exist, const
 // play count, clear count, rank + 1, total score, near stop, perfect stop,
 // perfect double) and playable_realmode (sub_1402306A0, mission numbers).
 // NativePlayerDataObject.GetPlayableMission gates every mission on these.
-std::string UnlockedMissionFields()
+std::string UnlockedMissionFields(const std::vector<MissionRow>& savedRows)
 {
     std::string playable = "[";
     std::string realmode = "[";
     for (const int mission : kGameMissionNumbers) {
         const std::string number = std::to_string(mission);
-        for (int difficulty = 1; difficulty <= kDifficultyCount; ++difficulty) {
+        for (int difficulty = 0; difficulty < kDifficultyCount; ++difficulty) {
+            const MissionRow* saved = nullptr;
+            for (const MissionRow& row : savedRows) {
+                if (row.mission == mission && row.difficulty == difficulty) {
+                    saved = &row;
+                    break;
+                }
+            }
             if (playable.size() > 1)
                 playable += ',';
-            // Rank 1 is EScoreRankType D; nothing is played yet.
-            playable += "[" + number + "," + std::to_string(difficulty) + ",0,0,1,0,0,0,0]";
+            // The game wire format numbers difficulty from 1 and stores the
+            // score/progress fields after it. Preserve results even when all
+            // missions are released by UnlockAll.
+            playable += "[" + number + "," + std::to_string(difficulty + 1) + ","
+                + std::to_string(saved ? saved->playCount : 0) + ","
+                + std::to_string(saved ? saved->clearCount : 0) + ","
+                + std::to_string(saved ? saved->rank : 1) + ","
+                + std::to_string(saved ? saved->totalScore : 0) + ","
+                + std::to_string(saved ? saved->nearStop : 0) + ","
+                + std::to_string(saved ? saved->perfectStop : 0) + ","
+                + std::to_string(saved ? saved->perfectDouble : 0) + "]";
         }
         if (realmode.size() > 1)
             realmode += ',';
@@ -738,12 +754,12 @@ struct UnlockOutcome {
 UnlockOutcome RecordFinishedMission(ContentDb& db, const Fields& fields, const ServerOptions& options)
 {
     UnlockOutcome outcome;
-    if (options.unlockAll || fields.playerId <= 0 || fields.missionId <= 0 || fields.difficulty < 0)
+    if (fields.playerId <= 0 || fields.missionId <= 0 || fields.difficulty < 0)
         return outcome;
 
-    // The result body's difficulty and the login rows need not count from the
-    // same base. Snap to the difficulty the card actually holds for this
-    // mission so a clear cannot invent a neighbour that was never unlocked.
+    // The result body's difficulty is one-based; mission rows are stored
+    // zero-based. Prefer an exact/adjacent stored row, then accept a catalog
+    // mission actually reported by the game (the result proves it was played).
     const std::vector<MissionRow> rows = db.Missions(fields.playerId);
     int difficulty = fields.difficulty;
     bool matched = false;
@@ -766,8 +782,20 @@ UnlockOutcome RecordFinishedMission(ContentDb& db, const Fields& fields, const S
                 break;
         }
     }
-    // A result for a mission/difficulty not present on this card must never
-    // manufacture progression rows.
+    if (!matched && CatalogContains(fields.missionId)) {
+        const int line = LineOfMission(fields.missionId);
+        const bool lineWasReleased = options.unlockAll || std::any_of(
+            rows.begin(), rows.end(), [&](const MissionRow& row) {
+                return LineOfMission(row.mission) == line;
+            });
+        if (lineWasReleased) {
+            difficulty = (fields.difficulty >= 1 && fields.difficulty <= kDifficultyCount)
+                ? fields.difficulty - 1 : fields.difficulty;
+            matched = difficulty >= 0 && difficulty < kDifficultyCount;
+        }
+    }
+    // Never create progress for an unknown mission or a line that was not
+    // released on this card.
     if (!matched)
         return outcome;
 
@@ -776,7 +804,8 @@ UnlockOutcome RecordFinishedMission(ContentDb& db, const Fields& fields, const S
     // Only C or better advances the card. D still records the play and score.
     const bool cleared = ResultGrade(fields) >= 1;
     db.RecordMissionResult(fields.playerId, result, cleared);
-    if (!cleared)
+    // UnlockAll releases the catalog but must not suppress score persistence.
+    if (!cleared || options.unlockAll)
         return outcome;
 
     if (difficulty < kDifficultyCount - 1)
@@ -968,7 +997,7 @@ std::string Dispatch(ContentDb& db, const std::string& command, const Fields& fi
             if (options.unlockAll) {
                 if (options.meisterPointTopUp)
                     db.TopUpMeisterPoint(fields.playerId, kUnlockedMeisterPoint);
-                return PlayerJson(db, db.PlayerById(fields.playerId), true, UnlockedMissionFields());
+                return PlayerJson(db, db.PlayerById(fields.playerId), true, UnlockedMissionFields(db.Missions(fields.playerId)));
             }
             // A card with no missions yet starts on the beginner set.
             db.SeedStarterMissions(fields.playerId);
