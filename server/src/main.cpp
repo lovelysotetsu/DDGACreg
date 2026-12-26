@@ -983,7 +983,8 @@ std::string Dispatch(ContentDb& db, const std::string& command, const Fields& fi
         // deliberately empty overlay: version.dll's ApplyMissionData hook
         // ignores an incoming zero-row table and preserves those built-in
         // rows. Declining the request makes the card's mission refresh fail;
-        return "{\"mission_value\":[]}";
+
+        // returning mission_value data would overwrite the built-in strings.
         return "{\\"mission_value\\":[]}"; 
     }
     if (command == "machineunlock") {
