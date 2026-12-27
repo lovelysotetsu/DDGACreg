@@ -975,17 +975,17 @@ std::string OperationRewardJson(const Fields& fields)
     const int difficultyBonus = fields.difficulty > 0 ? fields.difficulty * 5 : 0;
     const int clearGmp = base[grade];
     const int total = clearGmp + difficultyBonus;
-    return std::string("{\\\"ATotalGmp\\\":") + std::to_string(total)
-        + ",\\\"DifficultyBonus\\\":" + std::to_string(difficultyBonus)
-        + ",\\\"ClearGmp\\\":" + std::to_string(clearGmp)
-        + ",\\\"HighScoreUpdatedGmp\\\":0"
-        + ",\\\"PerfectDoubleGmp\\\":0"
-        + ",\\\"PerfectStopGmp\\\":0"
-        + ",\\\"NearStopGmp\\\":0"
-        + ",\\\"EcologicalDriveGmp\\\":0"
-        + ",\\\"ArrivalTimeGmp\\\":0"
-        + ",\\\"StopPointGmp\\\":0"
-        + ",\\\"TotalStarGmp\\\":0}";
+    return std::string("{\"ATotalGmp\":") + std::to_string(total)
+        + ",\"DifficultyBonus\":" + std::to_string(difficultyBonus)
+        + ",\"ClearGmp\":" + std::to_string(clearGmp)
+        + ",\"HighScoreUpdatedGmp\":0"
+        + ",\"PerfectDoubleGmp\":0"
+        + ",\"PerfectStopGmp\":0"
+        + ",\"NearStopGmp\":0"
+        + ",\"EcologicalDriveGmp\":0"
+        + ",\"ArrivalTimeGmp\":0"
+        + ",\"StopPointGmp\":0"
+        + ",\"TotalStarGmp\":0}";
 }
 
 std::string GameTotalJson(ContentDb& db, const Fields& fields, int previousMeisterRank)
@@ -996,19 +996,19 @@ std::string GameTotalJson(ContentDb& db, const Fields& fields, int previousMeist
     const PlayerRow player = db.PlayerById(fields.playerId);
     const bool cleared = ResultGrade(fields) >= 1;
     const int meisterRank = MeisterRankFromTotal(player.totalMeisterPoint);
-    return std::string("{\\\"rank\\\":") + ResultRankJson(fields, false)
-        + ",\\\"clear_flag\\\":" + (cleared ? "true" : "false")
-        + ",\\\"high_score\\\":false,\\\"realmode\\\":false,\\\"change_title\\\":false"
-        + ",\\\"driver_rank\\\":0,\\\"exp_mileage\\\":" + std::to_string(player.mileage)
-        + ",\\\"operation_reward\\\":" + OperationRewardJson(fields)
-        + ",\\\"meister_point\\\":" + std::to_string(player.meisterPoint)
-        + ",\\\"total_meister_point\\\":" + std::to_string(player.totalMeisterPoint)
-        + ",\\\"prev_meister_rank\\\":" + std::to_string(previousMeisterRank)
-        + ",\\\"meister_rank\\\":" + std::to_string(meisterRank)
-        + ",\\\"meister\\\":{\\\"meister_rank\\\":" + std::to_string(meisterRank)
-        + ",\\\"wappen\\\":[],\\\"limited_open\\\":[],\\\"event\\\":[],\\\"condition_1\\\":0,\\\"condition_2\\\":0,\\\"condition_3\\\":0,\\\"condition_4\\\":0,\\\"condition_5\\\":0}"
-        + ",\\\"meister_rankup_reward\\":[]"
-        + ",\\\"meister_rank_up\\\":" + (meisterRank > previousMeisterRank ? "true}" : "false}");
+    return std::string("{\"rank\":") + ResultRankJson(fields, false)
+        + ",\"clear_flag\":" + (cleared ? "true" : "false")
+        + ",\"high_score\":false,\"realmode\":false,\"change_title\":false"
+        + ",\"driver_rank\":0,\"exp_mileage\":" + std::to_string(player.mileage)
+        + ",\"operation_reward\":" + OperationRewardJson(fields)
+        + ",\"meister_point\":" + std::to_string(player.meisterPoint)
+        + ",\"total_meister_point\":" + std::to_string(player.totalMeisterPoint)
+        + ",\"prev_meister_rank\":" + std::to_string(previousMeisterRank)
+        + ",\"meister_rank\":" + std::to_string(meisterRank)
+        + ",\"meister\":{\"meister_rank\":" + std::to_string(meisterRank)
+        + ",\"wappen\":[],\"limited_open\":[],\"event\":[],\"condition_1\":0,\"condition_2\":0,\"condition_3\":0,\"condition_4\":0,\"condition_5\":0}"
+        + ",\"meister_rankup_reward\\":[]"
+        + ",\"meister_rank_up\":" + (meisterRank > previousMeisterRank ? "true}" : "false}");
 }
 
 std::string RawOrResult(ContentDb& db, int64_t playerId, const std::string& command)
