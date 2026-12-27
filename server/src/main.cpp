@@ -570,7 +570,7 @@ std::string UnlockedMissionFields(const std::vector<MissionRow>& savedRows)
 {
     std::string playable = "[";
     std::string realmode = "[";
-    for (const int mission : kGameMissionNumbers) {
+    for (const int mission : kNormalMissionNumbers) {
         const std::string number = std::to_string(mission);
         for (int difficulty = 0; difficulty < kDifficultyCount; ++difficulty) {
             const MissionRow* saved = nullptr;
