@@ -608,12 +608,9 @@ char __fastcall CheckReleaseMissionDetour(void* self, int mission, unsigned char
 
 char __fastcall GetPlayableMissionDetour(void* self, int mission, unsigned char difficulty, void* out)
 {
-    // This is the NativePlayerDataObject used for per-mission card lookups.
-    // GetPlayableMissionData receives a different mission-data object; caching
-    // that object made ReadPlayableRows inspect unrelated memory and reject
-    // every zero-score starter row.
-    if (self != nullptr)
-        g_playerProfile.store(self, std::memory_order_relaxed);
+    // The per-mission query's self is a short-lived lookup object, not the
+    // player profile. Never cache it: doing so replaces the login profile
+    // (which owns the full playable_mission array) with an unrelated object.
     TraceCall(g_tracePlayable, "GetPlayableMission", self);
     const char found = g_originalMission(self, mission, difficulty, out);
     if (found || self == nullptr || difficulty >= kDifficultyCount || !CatalogContains(mission))
@@ -645,9 +642,23 @@ void* __fastcall GetPlayableMissionDataDetour(void* self, void* out)
     TraceCall(g_traceMissionData, "GetPlayableMissionData", self);
     if (self != nullptr)
     {
-        // This function receives the mission-data object, not the player
-        // NativePlayerDataObject. Do not cache it as the card profile.
         DumpBuiltInTable(self);
+
+        // On this game build the object passed here owns the login
+        // playable_mission array (the 2026-12-27 trace reports 424 rows for
+        // UnlockAll=1). Capture it only after validating its array contents.
+        const PlayableRecord* rows = nullptr;
+        int count = 0;
+        if (ReadPlayableRows(self, &rows, &count))
+        {
+            g_playerProfile.store(self, std::memory_order_relaxed);
+            LOG("mission profile captured from GetPlayableMissionData: %d rows, first %d/%d",
+                count, rows[0].mission, static_cast<int>(rows[0].difficulty));
+        }
+        else
+        {
+            LOG("mission profile candidate rejected at GetPlayableMissionData");
+        }
     }
     if (self == nullptr || out == nullptr || !ProfileHasNoRelease(self) || g_resizeRecords == nullptr)
         return g_originalMissionData(self, out);
