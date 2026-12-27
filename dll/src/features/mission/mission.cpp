@@ -675,7 +675,9 @@ void* __fastcall GetPlayableMissionDataDetour(void* self, void* out)
 
 void* __fastcall GetPlayableRealModeListDetour(void* self, void* out)
 {
-    if (self != nullptr)
+    const PlayableRecord* profileRows = nullptr;
+    int profileCount = 0;
+    if (ReadPlayableRows(self, &profileRows, &profileCount))
         g_playerProfile.store(self, std::memory_order_relaxed);
     if (self == nullptr || out == nullptr || !ProfileHasNoRelease(self) || g_resizeInts == nullptr)
         return g_originalRealModeList(self, out);
@@ -696,7 +698,10 @@ void* __fastcall GetReleaseMissionListDetour(void* self, void* out)
     const void* missionObject = nullptr;
     if (self != nullptr)
     {
-        g_playerProfile.store(self, std::memory_order_relaxed);
+        const PlayableRecord* profileRows = nullptr;
+        int profileCount = 0;
+        if (ReadPlayableRows(self, &profileRows, &profileCount))
+            g_playerProfile.store(self, std::memory_order_relaxed);
         missionObject = *reinterpret_cast<void* const*>(
             static_cast<const unsigned char*>(self) + kMissionObject);
     }
