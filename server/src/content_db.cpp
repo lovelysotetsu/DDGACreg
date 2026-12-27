@@ -1412,32 +1412,13 @@ bool ContentDb::SeedStarterMissions(int64_t playerId)
     if (playerId <= 0)
         return false;
 
-    const auto normalBegin = std::begin(kNormalMissionNumbers);
-    const auto normalEnd = std::end(kNormalMissionNumbers);
-    auto onList = [&](int mission) {
-        return std::binary_search(normalBegin, normalEnd, mission);
-    };
-
-    // Do not delete rows here: the card may hold missions that are not in the
-    // 106-row built-in table, and earlier builds used both sets.
-    // One opening mission for every line that has none yet. A line that
-    // already holds something keeps exactly what was earned there.
-    int lastLine = -1;
+    // The line-selection screen is built from all 106 normal-mode mission
+    // rows. Seed every normal mission at the first difficulty so the player
+    // can see/select every interval (2..6 sections) before a score exists.
+    // Higher difficulties remain gated by normal progression. INSERT OR
+    // IGNORE preserves all existing scores and unlocks.
     for (const int mission : kNormalMissionNumbers) {
-        const int line = LineOfMission(mission);
-        if (line == lastLine)
-            continue;
-        lastLine = line;
-
-        bool has = false;
-        for (const MissionRow& row : Missions(playerId)) {
-            if (LineOfMission(row.mission) == line) {
-                has = true;
-                break;
-            }
-        }
-        if (!has)
-            UnlockMission(playerId, mission, 0);
+        UnlockMission(playerId, mission, 0);
     }
     return true;
 }
