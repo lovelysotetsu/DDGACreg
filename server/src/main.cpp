@@ -1007,7 +1007,7 @@ std::string GameTotalJson(ContentDb& db, const Fields& fields, int previousMeist
         + ",\"meister_rank\":" + std::to_string(meisterRank)
         + ",\"meister\":{\"meister_rank\":" + std::to_string(meisterRank)
         + ",\"wappen\":[],\"limited_open\":[],\"event\":[],\"condition_1\":0,\"condition_2\":0,\"condition_3\":0,\"condition_4\":0,\"condition_5\":0}"
-        + ",\"meister_rankup_reward\\":[]"
+        + ",\"meister_rankup_reward\":[]"
         + ",\"meister_rank_up\":" + (meisterRank > previousMeisterRank ? "true}" : "false}");
 }
 
