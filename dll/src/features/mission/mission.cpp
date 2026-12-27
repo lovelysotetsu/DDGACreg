@@ -608,6 +608,12 @@ char __fastcall CheckReleaseMissionDetour(void* self, int mission, unsigned char
 
 char __fastcall GetPlayableMissionDetour(void* self, int mission, unsigned char difficulty, void* out)
 {
+    // This is the NativePlayerDataObject used for per-mission card lookups.
+    // GetPlayableMissionData receives a different mission-data object; caching
+    // that object made ReadPlayableRows inspect unrelated memory and reject
+    // every zero-score starter row.
+    if (self != nullptr)
+        g_playerProfile.store(self, std::memory_order_relaxed);
     TraceCall(g_tracePlayable, "GetPlayableMission", self);
     const char found = g_originalMission(self, mission, difficulty, out);
     if (found || self == nullptr || difficulty >= kDifficultyCount || !CatalogContains(mission))
@@ -639,7 +645,8 @@ void* __fastcall GetPlayableMissionDataDetour(void* self, void* out)
     TraceCall(g_traceMissionData, "GetPlayableMissionData", self);
     if (self != nullptr)
     {
-        g_playerProfile.store(self, std::memory_order_relaxed);
+        // This function receives the mission-data object, not the player
+        // NativePlayerDataObject. Do not cache it as the card profile.
         DumpBuiltInTable(self);
     }
     if (self == nullptr || out == nullptr || !ProfileHasNoRelease(self) || g_resizeRecords == nullptr)
