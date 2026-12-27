@@ -1011,6 +1011,32 @@ std::string GameTotalJson(ContentDb& db, const Fields& fields, int previousMeist
         + ",\"meister_rank_up\":" + (meisterRank > previousMeisterRank ? "true}" : "false}");
 }
 
+std::string StartPlayingJson(ContentDb& db, int64_t playerId)
+{
+    // The cabinet's UHttp_StartPlaying response owns operation_reward and
+    // the post-play Meister fields. The prior implementation put these only
+    // in GameTotalJson, although the client binds the reward panel through
+    // StartPlaying's response parser.
+    const PlayerRow player = db.PlayerById(playerId);
+    const std::string previousBody = db.LoadCommandBody(playerId, "gametotalresult");
+    const Fields previous = ParseFields(previousBody);
+    const int reward = previousBody.empty() ? 0 : MeisterReward(previous);
+    const int previousRank = MeisterRankFromTotal(
+        std::max(0, player.totalMeisterPoint - reward));
+    const int currentRank = MeisterRankFromTotal(player.totalMeisterPoint);
+    return std::string("{\"prev_meister_rank\":") + std::to_string(previousRank)
+        + ",\"operation_reward\":" + (previousBody.empty()
+            ? std::string("{\"ATotalGmp\":0,\"DifficultyBonus\":0,\"ClearGmp\":0,\"HighScoreUpdatedGmp\":0,\"PerfectDoubleGmp\":0,\"PerfectStopGmp\":0,\"NearStopGmp\":0,\"EcologicalDriveGmp\":0,\"ArrivalTimeGmp\":0,\"StopPointGmp\":0,\"TotalStarGmp\":0}")
+            : OperationRewardJson(previous))
+        + ",\"meister_point\":" + std::to_string(player.meisterPoint)
+        + ",\"total_meister_point\":" + std::to_string(player.totalMeisterPoint)
+        + ",\"meister_rank\":" + std::to_string(currentRank)
+        + ",\"meister\":{\"meister_rank\":" + std::to_string(currentRank)
+        + ",\"wappen\":[],\"limited_open\":[],\"event\":[],\"condition_1\":0,\"condition_2\":0,\"condition_3\":0,\"condition_4\":0,\"condition_5\":0}"
+        + ",\"meister_rankup_reward\":[]"
+        + ",\"meister_rank_up\":" + (currentRank > previousRank ? "true}" : "false}");
+}
+
 std::string RawOrResult(ContentDb& db, int64_t playerId, const std::string& command)
 {
     const std::string stored = db.LoadCommandBody(playerId, command);
@@ -1110,6 +1136,11 @@ std::string Dispatch(ContentDb& db, const std::string& command, const Fields& fi
         const PlayerRow player = db.PlayerById(fields.playerId);
         return std::string("{\"sound_config\":") + SoundObject(player) + "}";
     }
+    if (command == "startplaying") {
+        const std::string response = StartPlayingJson(db, fields.playerId);
+        db.SaveCommandBody(fields.playerId, "response_startplaying", response);
+        return response;
+    }
     if (command == "gamestart")
         return PlayerJson(db, db.GameStart(fields.playerId), true);
     if (command == "gameresult" || command == "gameover" || command == "result") {
@@ -1133,8 +1164,13 @@ std::string Dispatch(ContentDb& db, const std::string& command, const Fields& fi
             db.AwardMeisterPoints(fields.playerId, awardPlaylogId, MeisterReward(fields));
         }
         db.SaveCommandBody(fields.playerId, command, fields.body);
-        if (command == "gametotalresult")
-            return GameTotalJson(db, fields, previousRank);
+        if (command == "gametotalresult") {
+            const std::string response = GameTotalJson(db, fields, previousRank);
+            // Preserve the exact wire response in SQLite so a later diagnostic
+            // upload can distinguish server generation from client parsing.
+            db.SaveCommandBody(fields.playerId, "response_gametotalresult", response);
+            return response;
+        }
         return PlayerJson(db, db.PlayerById(fields.playerId), true);
     }
     if (command == "playend") {
