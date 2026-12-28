@@ -765,43 +765,19 @@ UnlockOutcome RecordFinishedMission(ContentDb& db, const Fields& fields, const S
     if (fields.playerId <= 0 || fields.missionId <= 0 || fields.difficulty < 0)
         return outcome;
 
-    // The result body's difficulty is one-based; mission rows are stored
-    // zero-based. Prefer an exact/adjacent stored row, then accept a catalog
-    // mission actually reported by the game (the result proves it was played).
-    const std::vector<MissionRow> rows = db.Missions(fields.playerId);
-    int difficulty = fields.difficulty;
-    bool matched = false;
-    for (const MissionRow& row : rows) {
-        if (row.mission == fields.missionId && row.difficulty == difficulty) {
-            matched = true;
-            break;
-        }
-    }
-    if (!matched) {
-        for (const int delta : {-1, 1}) {
-            for (const MissionRow& row : rows) {
-                if (row.mission == fields.missionId && row.difficulty == difficulty + delta) {
-                    difficulty = row.difficulty;
-                    matched = true;
-                    break;
-                }
-            }
-            if (matched)
-                break;
-        }
-    }
-    if (!matched && CatalogContains(fields.missionId)) {
-        const int line = LineOfMission(fields.missionId);
-        const bool lineWasReleased = options.unlockAll || std::any_of(
+    // The cabinet sends difficulty as 1..4. SQLite and the player profile
+    // store it as 0..3. Normalize BEFORE looking up an existing row; the old
+    // adjacent-row fallback could silently write a score into the next
+    // difficulty (e.g. wire difficulty 1 was matched to stored difficulty 2).
+    const int difficulty = (fields.difficulty >= 1 && fields.difficulty <= kDifficultyCount)
+        ? fields.difficulty - 1 : fields.difficulty;
+    const bool matched = difficulty >= 0 && difficulty < kDifficultyCount
+        && (options.unlockAll || std::any_of(
             rows.begin(), rows.end(), [&](const MissionRow& row) {
-                return LineOfMission(row.mission) == line;
-            });
-        if (lineWasReleased) {
-            difficulty = (fields.difficulty >= 1 && fields.difficulty <= kDifficultyCount)
-                ? fields.difficulty - 1 : fields.difficulty;
-            matched = difficulty >= 0 && difficulty < kDifficultyCount;
-        }
-    }
+                return row.mission == fields.missionId
+                    && (row.difficulty == difficulty
+                        || LineOfMission(row.mission) == LineOfMission(fields.missionId));
+            }));
     // Never create progress for an unknown mission or a line that was not
     // released on this card.
     if (!matched)
