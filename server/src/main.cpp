@@ -1119,7 +1119,10 @@ std::string Dispatch(ContentDb& db, const std::string& command, const Fields& fi
     if (command == "gamestart")
         return PlayerJson(db, db.GameStart(fields.playerId), true);
     if (command == "gameresult" || command == "gameover" || command == "result") {
-        RecordFinishedMission(db, fields, options);
+        // gameresult is a per-stage payload. The task score shown in the
+        // mission menu is the final aggregate from gametotalresult; recording
+        // this stage subtotal here caused the stored score to disagree with
+        // the total shown at settlement.
         db.ApplyProgress(fields.playerId, fields.body);
         db.SaveCommandBody(fields.playerId, command, fields.body);
         if (command == "gameresult")
@@ -1129,6 +1132,8 @@ std::string Dispatch(ContentDb& db, const std::string& command, const Fields& fi
     if (command == "gametotalresult" || command == "totalresult") {
         const PlayerRow before = db.PlayerById(fields.playerId);
         const int previousRank = MeisterRankFromTotal(before.totalMeisterPoint);
+        if (command == "gametotalresult")
+            RecordFinishedMission(db, fields, options);
         db.ApplyProgress(fields.playerId, fields.body);
         if (command == "gametotalresult") {
             // Some client builds omit playlog_id from the settlement body.
