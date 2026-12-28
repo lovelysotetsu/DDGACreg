@@ -771,6 +771,7 @@ UnlockOutcome RecordFinishedMission(ContentDb& db, const Fields& fields, const S
     // difficulty (e.g. wire difficulty 1 was matched to stored difficulty 2).
     const int difficulty = (fields.difficulty >= 1 && fields.difficulty <= kDifficultyCount)
         ? fields.difficulty - 1 : fields.difficulty;
+    const std::vector<MissionRow> rows = db.Missions(fields.playerId);
     const bool lineWasReleased = options.unlockAll || std::any_of(
         rows.begin(), rows.end(), [&](const MissionRow& row) {
             return LineOfMission(row.mission) == LineOfMission(fields.missionId);
