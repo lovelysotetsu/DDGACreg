@@ -771,13 +771,12 @@ UnlockOutcome RecordFinishedMission(ContentDb& db, const Fields& fields, const S
     // difficulty (e.g. wire difficulty 1 was matched to stored difficulty 2).
     const int difficulty = (fields.difficulty >= 1 && fields.difficulty <= kDifficultyCount)
         ? fields.difficulty - 1 : fields.difficulty;
+    const bool lineWasReleased = options.unlockAll || std::any_of(
+        rows.begin(), rows.end(), [&](const MissionRow& row) {
+            return LineOfMission(row.mission) == LineOfMission(fields.missionId);
+        });
     const bool matched = difficulty >= 0 && difficulty < kDifficultyCount
-        && (options.unlockAll || std::any_of(
-            rows.begin(), rows.end(), [&](const MissionRow& row) {
-                return row.mission == fields.missionId
-                    && (row.difficulty == difficulty
-                        || LineOfMission(row.mission) == LineOfMission(fields.missionId));
-            }));
+        && CatalogContains(fields.missionId) && lineWasReleased;
     // Never create progress for an unknown mission or a line that was not
     // released on this card.
     if (!matched)
