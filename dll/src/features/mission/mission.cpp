@@ -164,6 +164,7 @@ int g_debugDepth = 0;
 // by the game's menu code. Keep a value snapshot of the login arrays instead
 // of retaining a raw UObject pointer across menu transitions.
 std::mutex g_profileMutex;
+std::atomic<bool> g_unlockAll{false};
 std::vector<PlayableRecord> g_profileRows;
 std::vector<int> g_profileRealModes;
 bool g_profileCaptured = false;
@@ -622,6 +623,11 @@ void DumpBuiltInTable(const void* self)
 // card has none. `difficulty` is the login spelling (1..4); pass 0 for any.
 bool CardHoldsMission(int mission, int difficulty)
 {
+    // UnlockAll is a client-side availability override. The server can send
+    // the complete catalog, but the game's per-mission predicate still checks
+    // the card's earned rows; bypass that check only when explicitly enabled.
+    if (g_unlockAll.load(std::memory_order_relaxed))
+        return CatalogContains(mission);
     std::vector<PlayableRecord> rows;
     if (SnapshotPlayableRows(rows))
     {
@@ -649,6 +655,8 @@ bool CardHoldsMission(int mission, int difficulty)
 // Real mode numbers live at player+136, count at +144, one int each.
 bool CardHoldsRealMode(int mission)
 {
+    if (g_unlockAll.load(std::memory_order_relaxed))
+        return CatalogContains(mission);
     if (mission <= 0)
         return false;
     std::vector<int> numbers;
@@ -1295,6 +1303,17 @@ void Mission_Install(const wchar_t* moduleDir)
         return;
     if (installed.exchange(1) != 0)
         return;
+
+    // Read the same Content switch used by the local server. The server-side
+    // catalog alone is insufficient: the cabinet also runs per-mission
+    // availability checks against the card's earned rows.
+    {
+        std::wstring path = moduleDir;
+        path += L"\\config.ini";
+        const bool unlockAll = GetPrivateProfileIntW(L"Content", L"UnlockAll", 0, path.c_str()) != 0;
+        g_unlockAll.store(unlockAll, std::memory_order_relaxed);
+        LOG("Mission UnlockAll=%d", unlockAll ? 1 : 0);
+    }
 
     // [Mission] Enabled=0 leaves the game's own mission handling alone. Used to
     // tell a hook problem apart from a card-data problem.
