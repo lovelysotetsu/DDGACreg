@@ -368,6 +368,41 @@ bool ReadPlayableRows(const void* self, const PlayableRecord** rows, int* count)
     }
 }
 
+// Keep structured exception handling in a small helper with no local
+// C++ objects that require unwinding (MSVC C2712).
+bool ReadRealModeIds(const void* self, std::vector<int>* modes)
+{
+    if (self == nullptr || modes == nullptr)
+        return false;
+    __try
+    {
+        const auto* bytes = static_cast<const unsigned char*>(self);
+        const int realCount = *reinterpret_cast<const int*>(bytes + kRealModeCount);
+        const void* realData = *reinterpret_cast<void* const*>(bytes + kRealModeData);
+        if (realCount < 0 || realCount > 8192)
+            return false;
+        if (realCount == 0)
+            return true;
+        if (realData == nullptr)
+            return false;
+
+        const auto* values = static_cast<const int*>(realData);
+        modes->reserve(static_cast<std::size_t>(realCount));
+        for (int i = 0; i < realCount; ++i)
+        {
+            if (!CatalogContains(values[i]))
+                return false;
+            modes->push_back(values[i]);
+        }
+        return true;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        modes->clear();
+        return false;
+    }
+}
+
 void CapturePlayableProfile(const void* self)
 {
     const PlayableRecord* rows = nullptr;
@@ -385,27 +420,7 @@ void CapturePlayableProfile(const void* self)
     }
 
     std::vector<int> realModes;
-    __try
-    {
-        const auto* bytes = static_cast<const unsigned char*>(self);
-        const int realCount = *reinterpret_cast<const int*>(bytes + kRealModeCount);
-        const void* realData = *reinterpret_cast<void* const*>(bytes + kRealModeData);
-        if (realCount > 0 && realCount <= 8192 && realData != nullptr)
-        {
-            const auto* values = static_cast<const int*>(realData);
-            realModes.reserve(static_cast<std::size_t>(realCount));
-            for (int i = 0; i < realCount; ++i)
-            {
-                if (!CatalogContains(values[i]))
-                    return;
-                realModes.push_back(values[i]);
-            }
-        }
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER)
-    {
-        realModes.clear();
-    }
+    ReadRealModeIds(self, &realModes);
 
     std::lock_guard<std::mutex> lock(g_profileMutex);
     g_profileRows.swap(copied);
