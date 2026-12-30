@@ -1125,7 +1125,7 @@ std::string Dispatch(ContentDb& db, const std::string& command, const Fields& fi
         const PlayerRow player = db.PlayerById(fields.playerId);
         return std::string("{\"sound_config\":") + SoundObject(player) + "}";
     }
-    if (command == "startplaying") {
+    if (command == "startplaying" || command == "start_playing") {
         const std::string response = StartPlayingJson(db, fields.playerId);
         db.SaveCommandBody(fields.playerId, "response_startplaying", response);
         return response;
