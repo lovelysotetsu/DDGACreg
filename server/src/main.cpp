@@ -561,6 +561,15 @@ std::string PlayerJson(ContentDb& db, const PlayerRow& player, bool exist, const
         + ",\"config\":" + config + extraFields + "}";
 }
 
+// The full MissionData catalog contains normal interval missions outside the
+// 106-row line-name table. Exclude debug-only rows and non-line utility IDs;
+// keep the complete route mission set for card availability and score restore.
+bool IsPlayableCatalogMission(int mission)
+{
+    return mission >= 10000 && !std::binary_search(
+        std::begin(kDebugMissionNumbers), std::end(kDebugMissionNumbers), mission);
+}
+
 // Login (sub_140211750) reads player_id, playable_mission (sub_140231590, one
 // array per released mission and difficulty: mission number, difficulty + 1,
 // play count, clear count, rank + 1, total score, near stop, perfect stop,
@@ -570,7 +579,9 @@ std::string UnlockedMissionFields(const std::vector<MissionRow>& savedRows)
 {
     std::string playable = "[";
     std::string realmode = "[";
-    for (const int mission : kNormalMissionNumbers) {
+    for (const int mission : kGameMissionNumbers) {
+        if (!IsPlayableCatalogMission(mission))
+            continue;
         const std::string number = std::to_string(mission);
         for (int difficulty = 0; difficulty < kDifficultyCount; ++difficulty) {
             const MissionRow* saved = nullptr;
@@ -620,7 +631,9 @@ int NextMissionOnLine(int mission)
 {
     const int line = LineOfMission(mission);
     bool seen = false;
-    for (const int candidate : kNormalMissionNumbers) {
+    for (const int candidate : kGameMissionNumbers) {
+        if (!IsPlayableCatalogMission(candidate))
+            continue;
         if (seen) {
             if (LineOfMission(candidate) != line)
                 return 0;
