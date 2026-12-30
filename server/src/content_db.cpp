@@ -1412,12 +1412,16 @@ bool ContentDb::SeedStarterMissions(int64_t playerId)
     if (playerId <= 0)
         return false;
 
-    // The line-selection screen is built from all 106 normal-mode mission
-    // rows. Seed every normal mission at the first difficulty so the player
-    // can see/select every interval (2..6 sections) before a score exists.
-    // Higher difficulties remain gated by normal progression. INSERT OR
-    // IGNORE preserves all existing scores and unlocks.
-    for (const int mission : kNormalMissionNumbers) {
+    // Seed every non-debug route mission at the first difficulty. The
+    // 106-row normal-mode line table is only the route-name subset; interval
+    // missions also live elsewhere in MissionData and must have a card row
+    // before GetPlayableMission will display them. Higher difficulties remain
+    // gated by normal progression. INSERT OR IGNORE preserves every existing
+    // score, rank and unlock on the card.
+    for (const int mission : kGameMissionNumbers) {
+        if (mission < 10000 || std::binary_search(
+                std::begin(kDebugMissionNumbers), std::end(kDebugMissionNumbers), mission))
+            continue;
         UnlockMission(playerId, mission, 0);
     }
     return true;
