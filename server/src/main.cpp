@@ -584,6 +584,8 @@ std::string UnlockedMissionFields(const std::vector<MissionRow>& savedRows)
             continue;
         const std::string number = std::to_string(mission);
         for (int difficulty = 0; difficulty < kDifficultyCount; ++difficulty) {
+            if (!MissionSupportsDifficulty(mission, difficulty))
+                continue;
             const MissionRow* saved = nullptr;
             for (const MissionRow& row : savedRows) {
                 if (row.mission == mission && row.difficulty == difficulty) {
@@ -605,9 +607,11 @@ std::string UnlockedMissionFields(const std::vector<MissionRow>& savedRows)
                 + std::to_string(saved ? saved->perfectStop : 0) + ","
                 + std::to_string(saved ? saved->perfectDouble : 0) + "]";
         }
-        if (realmode.size() > 1)
-            realmode += ',';
-        realmode += number;
+        if (MissionSupportsDifficulty(mission, kDifficultyCount - 1)) {
+            if (realmode.size() > 1)
+                realmode += ',';
+            realmode += number;
+        }
     }
     return ",\"playable_mission\":" + playable + "],\"playable_realmode\":" + realmode + "]";
 }
@@ -652,6 +656,8 @@ std::string MissionFields(const std::vector<MissionRow>& rows)
     std::string realmode = "[";
     int lastRealMode = 0;
     for (const MissionRow& row : rows) {
+        if (!MissionSupportsDifficulty(row.mission, row.difficulty))
+            continue;
         if (playable.size() > 1)
             playable += ',';
         playable += "[" + std::to_string(row.mission) + "," + std::to_string(row.difficulty + 1) + ","
@@ -659,9 +665,11 @@ std::string MissionFields(const std::vector<MissionRow>& rows)
             + std::to_string(row.rank) + "," + std::to_string(row.totalScore) + ","
             + std::to_string(row.nearStop) + "," + std::to_string(row.perfectStop) + ","
             + std::to_string(row.perfectDouble) + "]";
-        // Real mode opens per mission once it has been cleared on hard,
-        // difficulty 3 of 4, the same gate the cabinet uses.
-        if (row.clearCount > 0 && row.difficulty >= 3 && row.mission != lastRealMode) {
+        // Real mode opens only after a clear on Professional/GO (difficulty 3),
+        // and only for missions whose DiagramData actually contains that mode.
+        if (row.clearCount > 0 && row.difficulty >= 3
+            && MissionSupportsDifficulty(row.mission, kDifficultyCount - 1)
+            && row.mission != lastRealMode) {
             if (realmode.size() > 1)
                 realmode += ',';
             realmode += std::to_string(row.mission);
@@ -790,7 +798,9 @@ UnlockOutcome RecordFinishedMission(ContentDb& db, const Fields& fields, const S
             return LineOfMission(row.mission) == LineOfMission(fields.missionId);
         });
     const bool matched = difficulty >= 0 && difficulty < kDifficultyCount
-        && CatalogContains(fields.missionId) && lineWasReleased;
+        && CatalogContains(fields.missionId)
+        && MissionSupportsDifficulty(fields.missionId, difficulty)
+        && lineWasReleased;
     // Never create progress for an unknown mission or a line that was not
     // released on this card.
     if (!matched)
@@ -801,12 +811,15 @@ UnlockOutcome RecordFinishedMission(ContentDb& db, const Fields& fields, const S
     // Only C or better advances the card. D still records the play and score.
     const bool cleared = ResultGrade(fields) >= 1;
     db.RecordMissionResult(fields.playerId, result, cleared);
-    // UnlockAll releases the catalog but must not suppress score persistence.
-    if (!cleared || options.unlockAll)
+    // UnlockAll controls visibility, not persistence. A successful clear must
+    // still save the next supported difficulty so progress survives when
+    // UnlockAll is later disabled.
+    if (!cleared)
         return outcome;
 
-    if (difficulty < kDifficultyCount - 1)
-        outcome.openHigh = db.UnlockMission(fields.playerId, fields.missionId, difficulty + 1);
+    const int nextDifficulty = NextSupportedDifficulty(fields.missionId, difficulty);
+    if (nextDifficulty >= 0)
+        outcome.openHigh = db.UnlockMission(fields.playerId, fields.missionId, nextDifficulty);
 
     const int next = NextMissionOnLine(fields.missionId);
     if (next > 0) {

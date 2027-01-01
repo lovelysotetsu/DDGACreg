@@ -1422,7 +1422,9 @@ bool ContentDb::SeedStarterMissions(int64_t playerId)
         if (mission < 10000 || std::binary_search(
                 std::begin(kDebugMissionNumbers), std::end(kDebugMissionNumbers), mission))
             continue;
-        UnlockMission(playerId, mission, 0);
+        const int initialDifficulty = FirstSupportedDifficulty(mission);
+        if (initialDifficulty >= 0)
+            UnlockMission(playerId, mission, initialDifficulty);
     }
     return true;
 }
