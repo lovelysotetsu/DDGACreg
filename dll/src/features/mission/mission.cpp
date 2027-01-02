@@ -39,12 +39,13 @@
 // (sub_140225930) copy the login arrays with the same allocators. Those two
 // are synthesized only while both counts are zero.
 //
-// MissionData also has 37 Debug rows. The blueprint calls SetNormalMission
-// only for isNormalMode rows, so those 37 never reach the line list. After
-// SetMission stores one, the hook calls SetNormalMission (sub_1401D0530).
-// That copies the game's own row, station text included. The line screen
-// filters on the category byte, so the new row then takes the category of
-// another mission on the same line and is marked normal.
+// MissionData also has 37 Debug rows and 194 selectable route-interval rows
+// (2-6 sections). The blueprint calls SetNormalMission only for
+// isNormalMode rows, so neither group reaches the normal line list. After
+// SetMission stores a row in its map, SetNormalMission (sub_1401D0530) copies
+// the game's own row, including station text. Debug rows need a donor category;
+// interval rows already have their correct category and only need the
+// isNormalMode byte changed to 1.
 //
 // Image base in IDA is 0x140000000. Runtime addresses are module base + RVA.
 
@@ -84,7 +85,11 @@ constexpr int kRecordBytes = 48;
 constexpr std::size_t kMissionCount = sizeof(kGameMissionNumbers) / sizeof(kGameMissionNumbers[0]);
 constexpr std::size_t kDebugMissionCount =
     sizeof(kDebugMissionNumbers) / sizeof(kDebugMissionNumbers[0]);
+constexpr std::size_t kIntervalMissionCount =
+    sizeof(kIntervalMissionNumbers) / sizeof(kIntervalMissionNumbers[0]);
+constexpr std::size_t kIntervalMaskCount = (kIntervalMissionCount + 63) / 64;
 static_assert(kDebugMissionCount > 0 && kDebugMissionCount <= 64, "debug mission bitset");
+static_assert(kIntervalMissionCount > 0 && kIntervalMissionCount <= 256, "interval mission bitset");
 
 constexpr bool CatalogIsSorted()
 {
@@ -156,8 +161,11 @@ SetNormalMissionFn g_setNormalMission = nullptr;
 GetNormalMissionFn g_originalGetNormal = nullptr;
 std::atomic<int> g_reportedApply{0};
 std::atomic<unsigned long long> g_debugAdded{0};
+std::atomic<std::uint64_t> g_intervalAdded[kIntervalMaskCount]{};
 std::atomic<int> g_reportedDebug{0};
 std::atomic<int> g_reportedDebugFault{0};
+std::atomic<int> g_reportedIntervals{0};
+std::atomic<int> g_intervalReportAttempts{0};
 int g_debugDepth = 0;
 
 // The UObject passed to GetPlayableMissionData can be short-lived or reused
@@ -1068,6 +1076,91 @@ void AppendDebugMission(void* self, int index)
     RememberDebugRow(index, data, before);
 }
 
+bool NormalTableHasMission(unsigned char* data, int count, int mission)
+{
+    if (data == nullptr || count <= 0)
+        return false;
+    for (int i = 0; i < count; ++i) {
+        const unsigned char* row = data + static_cast<std::size_t>(i) * kNormalMissionStride;
+        if (*reinterpret_cast<const std::int32_t*>(row + kMissionNumberOffset) == mission)
+            return true;
+    }
+    return false;
+}
+
+// Append an interval mission from the game's SetMission map. Its category,
+// line type, section count and station strings are already correct in MissionData.
+int AppendIntervalMission(void* self, int index)
+{
+    if (index < 0 || static_cast<std::size_t>(index) >= kIntervalMissionCount)
+        return 0;
+    const std::uint64_t mask = std::uint64_t{1} << (index % 64);
+    std::atomic<std::uint64_t>& bucket = g_intervalAdded[index / 64];
+    if ((bucket.fetch_or(mask, std::memory_order_acq_rel) & mask) != 0)
+        return 2;
+
+    if (g_setNormalMission == nullptr) {
+        bucket.fetch_and(~mask, std::memory_order_acq_rel);
+        return 0;
+    }
+    int before = 0;
+    unsigned char* beforeData = nullptr;
+    if (!ReadNormalTable(self, &beforeData, &before) || before < 106 || beforeData == nullptr) {
+        bucket.fetch_and(~mask, std::memory_order_acq_rel);
+        return 0;
+    }
+
+    const int mission = kIntervalMissionNumbers[index];
+    if (NormalTableHasMission(beforeData, before, mission))
+        return 2;
+
+    g_setNormalMission(self, mission);
+    int after = 0;
+    unsigned char* data = nullptr;
+    if (!ReadNormalTable(self, &data, &after) || after != before + 1 || data == nullptr) {
+        bucket.fetch_and(~mask, std::memory_order_acq_rel);
+        return 0;
+    }
+
+    unsigned char* row = data + static_cast<std::size_t>(before) * kNormalMissionStride;
+    if (*reinterpret_cast<std::int32_t*>(row + kMissionNumberOffset) != mission) {
+        bucket.fetch_and(~mask, std::memory_order_acq_rel);
+        return 0;
+    }
+    // Preserve the interval's category and route fields, but expose it to the
+    // normal-mode line screen just like the built-in normal missions.
+    row[kIsNormalModeOffset] = 1;
+    return 1;
+}
+
+void EnsureIntervalMissionsListed(void* self)
+{
+    if (self == nullptr || g_setNormalMission == nullptr)
+        return;
+    int appended = 0, alreadyPresent = 0, missing = 0;
+    int firstMissing = -1;
+    for (int i = 0; i < static_cast<int>(kIntervalMissionCount); ++i) {
+        const int result = AppendIntervalMission(self, i);
+        if (result == 1) ++appended;
+        else if (result == 2) ++alreadyPresent;
+        else {
+            ++missing;
+            if (firstMissing < 0) firstMissing = kIntervalMissionNumbers[i];
+        }
+    }
+    unsigned char* data = nullptr;
+    int count = 0;
+    if (!ReadNormalTable(self, &data, &count))
+        count = -1;
+    const int attempt = g_intervalReportAttempts.fetch_add(1, std::memory_order_relaxed);
+    if (missing == 0 || attempt == 0 || appended > 0) {
+        if (missing == 0 || g_reportedIntervals.exchange(1, std::memory_order_relaxed) == 0) {
+            LOG("Normal interval rows appended %d, already present %d, unavailable %d of %zu; table %d; first missing %d",
+                appended, alreadyPresent, missing, kIntervalMissionCount, count, firstMissing);
+        }
+    }
+}
+
 void ReclassifyDebugRows(void* self)
 {
     unsigned char* data = nullptr;
@@ -1142,6 +1235,10 @@ void ClearDebugMissionRows()
     g_reportedDebugFault.store(0, std::memory_order_relaxed);
     for (std::size_t i = 0; i < kDebugMissionCount; ++i)
         g_debugSlots[i].live = false;
+    for (std::size_t i = 0; i < kIntervalMaskCount; ++i)
+        g_intervalAdded[i].store(0, std::memory_order_relaxed);
+    g_reportedIntervals.store(0, std::memory_order_relaxed);
+    g_intervalReportAttempts.store(0, std::memory_order_relaxed);
 }
 
 void EnsureDebugListed(void* self)
@@ -1155,12 +1252,15 @@ void EnsureDebugListed(void* self)
             AppendDebugMission(self, i);
         ReclassifyDebugRows(self);
         ReportDebugMissions(self);
+        EnsureIntervalMissionsListed(self);
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
         if (g_reportedDebugFault.exchange(1, std::memory_order_relaxed) == 0)
             LOG("ERROR: debug mission list update failed");
         ReleaseUnstoredDebugBits();
+        for (std::size_t i = 0; i < kIntervalMaskCount; ++i)
+            g_intervalAdded[i].store(0, std::memory_order_relaxed);
     }
     g_debugDepth = 0;
 }
