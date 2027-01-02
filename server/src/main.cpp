@@ -513,7 +513,7 @@ SoundConfig ParseSound(const std::string& body, bool& present)
 }
 
 int ResultGrade(const Fields& fields);
-bool IsMissionClear(const Fields& fields, int difficulty = -1);
+bool IsMissionClear(const Fields& fields, int difficulty);
 void ResultStopFlags(const Fields& fields, bool& nearStop, bool& perfectStop, bool& perfectDouble);
 std::string MeisterObject(const PlayerRow& player);
 
