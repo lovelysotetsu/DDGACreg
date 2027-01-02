@@ -210,6 +210,18 @@ bool ContentDb::EnsureSchema()
         "  created_at INTEGER NOT NULL,"
         "  PRIMARY KEY (player_id, playlog_id)"
         ");"
+        "CREATE TABLE IF NOT EXISTS meister_rank_progress ("
+        "  player_id INTEGER PRIMARY KEY,"
+        "  meister_rank INTEGER NOT NULL DEFAULT 15,"
+        "  condition_1 INTEGER NOT NULL DEFAULT 0,"
+        "  condition_2 INTEGER NOT NULL DEFAULT 0,"
+        "  condition_3 INTEGER NOT NULL DEFAULT 0,"
+        "  condition_4 INTEGER NOT NULL DEFAULT 0,"
+        "  condition_5 INTEGER NOT NULL DEFAULT 0,"
+        "  near_stop INTEGER NOT NULL DEFAULT 0,"
+        "  perfect_stop INTEGER NOT NULL DEFAULT 0,"
+        "  last_playlog_id INTEGER NOT NULL DEFAULT 0"
+        ");"
         "CREATE TABLE IF NOT EXISTS missions ("
         "  player_id INTEGER NOT NULL,"
         "  mission INTEGER NOT NULL,"
@@ -323,8 +335,12 @@ PlayerRow ContentDb::LoadPlayer(int64_t id)
         "       d.credit, d.service_credit, d.web_point, d.total_web_point, d.meister_point, d.total_meister_point,"
         "       d.mileage, d.playlog_id, d.config_json,"
         "       d.bgm_volume, d.driver_volume, d.conductor_volume, d.inside_volume, d.companion_volume,"
-        "       d.change_customize, d.registered_web, d.latest_login_at "
-        "FROM players p JOIN player_data d ON d.player_id = p.id WHERE p.id = ?;";
+        "       d.change_customize, d.registered_web, d.latest_login_at,"
+        "       COALESCE(mr.meister_rank,15), COALESCE(mr.condition_1,0), COALESCE(mr.condition_2,0),"
+        "       COALESCE(mr.condition_3,0), COALESCE(mr.condition_4,0), COALESCE(mr.condition_5,0),"
+        "       COALESCE(mr.near_stop,0), COALESCE(mr.perfect_stop,0) "
+        "FROM players p JOIN player_data d ON d.player_id = p.id "
+        "LEFT JOIN meister_rank_progress mr ON mr.player_id = p.id WHERE p.id = ?;";
     sqlite3_stmt* stmt = nullptr;
     if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK)
         return row;
@@ -361,6 +377,14 @@ PlayerRow ContentDb::LoadPlayer(int64_t id)
         row.latestLoginAt = ColumnText(stmt, 27);
         if (row.latestLoginAt.empty())
             row.latestLoginAt = "0";
+        row.meisterRank = sqlite3_column_int(stmt, 28);
+        row.meisterCondition1 = sqlite3_column_int(stmt, 29);
+        row.meisterCondition2 = sqlite3_column_int(stmt, 30);
+        row.meisterCondition3 = sqlite3_column_int(stmt, 31);
+        row.meisterCondition4 = sqlite3_column_int(stmt, 32);
+        row.meisterCondition5 = sqlite3_column_int(stmt, 33);
+        row.meisterNearStop = sqlite3_column_int(stmt, 34);
+        row.meisterPerfectStop = sqlite3_column_int(stmt, 35);
     }
     sqlite3_finalize(stmt);
     return row;
@@ -398,6 +422,9 @@ bool ContentDb::EnsureContent()
         if (!AddColumn("player_data", col[0], col[1]))
             return false;
     }
+
+    if (!Exec(db_, "INSERT OR IGNORE INTO meister_rank_progress (player_id) SELECT id FROM players;"))
+        return false;
 
     if (!EnsureShop())
         return false;
@@ -519,13 +546,15 @@ bool ContentDb::TopUpMeisterPoint(int64_t playerId, int minimum)
     return ok;
 }
 
-bool ContentDb::AwardMeisterPoints(int64_t playerId, int64_t playlogId, int amount)
+bool ContentDb::AwardMeisterPoints(
+    int64_t playerId, int64_t playlogId, int amount, int resultGrade,
+    bool cleared, bool nearStop, bool perfectStop, bool perfectDouble)
 {
     if (playerId <= 0 || playlogId <= 0 || amount <= 0)
         return false;
 
-    // The idempotency row and both balances must commit together. Otherwise a
-    // failed balance update could leave a reward marked as paid forever.
+    // The GMP award and rank-condition progress are committed atomically and
+    // keyed by playlog so retries cannot count the same run twice.
     if (!Exec(db_, "BEGIN IMMEDIATE;"))
         return false;
 
@@ -544,7 +573,7 @@ bool ContentDb::AwardMeisterPoints(int64_t playerId, int64_t playlogId, int amou
     sqlite3_finalize(stmt);
     if (!inserted) {
         Exec(db_, "ROLLBACK;");
-        return false; // This playlog has already received its GMP award.
+        return false;
     }
 
     stmt = nullptr;
@@ -557,9 +586,69 @@ bool ContentDb::AwardMeisterPoints(int64_t playerId, int64_t playlogId, int amou
     sqlite3_bind_int(stmt, 1, amount);
     sqlite3_bind_int(stmt, 2, amount);
     sqlite3_bind_int64(stmt, 3, playerId);
-    const bool updated = sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db_) > 0;
+    const bool balanceUpdated = sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db_) > 0;
     sqlite3_finalize(stmt);
-    if (!updated) {
+    if (!balanceUpdated) {
+        Exec(db_, "ROLLBACK;");
+        return false;
+    }
+
+    if (sqlite3_prepare_v2(db_,
+        "INSERT OR IGNORE INTO meister_rank_progress (player_id) VALUES (?);",
+        -1, &stmt, nullptr) != SQLITE_OK) {
+        Exec(db_, "ROLLBACK;");
+        return false;
+    }
+    sqlite3_bind_int64(stmt, 1, playerId);
+    const bool progressInserted = sqlite3_step(stmt) == SQLITE_DONE;
+    sqlite3_finalize(stmt);
+    if (!progressInserted) {
+        Exec(db_, "ROLLBACK;");
+        return false;
+    }
+
+    MeisterRankState state;
+    if (sqlite3_prepare_v2(db_,
+        "SELECT meister_rank,condition_1,condition_2,condition_3,condition_4,condition_5,near_stop,perfect_stop,last_playlog_id "
+        "FROM meister_rank_progress WHERE player_id=?;",
+        -1, &stmt, nullptr) != SQLITE_OK) {
+        Exec(db_, "ROLLBACK;");
+        return false;
+    }
+    sqlite3_bind_int64(stmt, 1, playerId);
+    if (sqlite3_step(stmt) == SQLITE_ROW) {
+        state.rank = sqlite3_column_int(stmt, 0);
+        for (int i = 0; i < 5; ++i)
+            state.condition[i] = sqlite3_column_int(stmt, i + 1);
+        state.nearStop = sqlite3_column_int(stmt, 6);
+        state.perfectStop = sqlite3_column_int(stmt, 7);
+        state.lastPlaylogId = sqlite3_column_int64(stmt, 8);
+    } else {
+        sqlite3_finalize(stmt);
+        Exec(db_, "ROLLBACK;");
+        return false;
+    }
+    sqlite3_finalize(stmt);
+
+    ApplyMeisterRankResult(state, resultGrade, cleared, nearStop, perfectStop, perfectDouble, playlogId);
+
+    if (sqlite3_prepare_v2(db_,
+        "UPDATE meister_rank_progress SET meister_rank=?,condition_1=?,condition_2=?,condition_3=?,"
+        "condition_4=?,condition_5=?,near_stop=?,perfect_stop=?,last_playlog_id=? WHERE player_id=?;",
+        -1, &stmt, nullptr) != SQLITE_OK) {
+        Exec(db_, "ROLLBACK;");
+        return false;
+    }
+    sqlite3_bind_int(stmt, 1, state.rank);
+    for (int i = 0; i < 5; ++i)
+        sqlite3_bind_int(stmt, i + 2, state.condition[i]);
+    sqlite3_bind_int(stmt, 7, state.nearStop);
+    sqlite3_bind_int(stmt, 8, state.perfectStop);
+    sqlite3_bind_int64(stmt, 9, state.lastPlaylogId);
+    sqlite3_bind_int64(stmt, 10, playerId);
+    const bool progressUpdated = sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db_) > 0;
+    sqlite3_finalize(stmt);
+    if (!progressUpdated) {
         Exec(db_, "ROLLBACK;");
         return false;
     }
