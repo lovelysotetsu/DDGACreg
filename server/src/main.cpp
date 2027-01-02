@@ -1035,9 +1035,11 @@ std::string OperationRewardJson(const Fields& fields, int totalMeisterPoint)
     // at its default zero value.
     static const int base[] = {5, 10, 20, 35, 60, 100};
     const int grade = ResultGrade(fields);
-    const int difficultyBonus = fields.difficulty > 0 ? fields.difficulty * 5 : 0;
     const int clearGmp = base[grade];
-    const int total = clearGmp + difficultyBonus;
+    // TotalGmp is the reward for this play, not the player's lifetime total.
+    // MeisterReward includes the supported performance bonuses.
+    const int total = MeisterReward(fields);
+    const int difficultyBonus = total - clearGmp;
     return std::string("{\"star\":0")
         + ",\"stop_point\":0"
         + ",\"arrival_time\":0"
@@ -1075,7 +1077,7 @@ std::string GameTotalJson(ContentDb& db, const Fields& fields, int previousMeist
         + ",\"clear_flag\":" + (cleared ? "true" : "false")
         + ",\"high_score\":false,\"realmode\":false,\"change_title\":false"
         + ",\"driver_rank\":0,\"exp_mileage\":" + std::to_string(player.mileage)
-        + ",\"operation_reward\":" + OperationRewardJson(fields, player.totalMeisterPoint)
+        + ",\"operation_reward\":" + OperationRewardJson(fields, MeisterReward(fields))
         + ",\"meister_point\":" + std::to_string(player.meisterPoint)
         + ",\"total_meister_point\":" + std::to_string(player.totalMeisterPoint)
         + ",\"prev_meister_rank\":" + std::to_string(previousMeisterRank)
