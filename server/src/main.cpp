@@ -1027,18 +1027,30 @@ std::string MissionResultJson(const Fields& fields, bool openHigh, bool clMissio
         + ",\"cl_mission\":" + (clMission ? "true" : "false") + "}";
 }
 
-std::string OperationRewardJson(const Fields& fields)
+std::string OperationRewardJson(const Fields& fields, int totalMeisterPoint)
 {
-    // ResultGmpData fields consumed by the cabinet's total-result screen.
-    // Keep the server's local compatibility policy transparent: clear reward
-    // is grade-based, difficulty bonus is separate, and unearned condition
-    // rewards remain zero until their original calculation is implemented.
+    // UHttp_TotalResult::StateCompleted reads these exact snake_case keys
+    // from inside operation_reward. The previous camelCase-only object was
+    // silently ignored by the cabinet's JSON parser, leaving every GMP row
+    // at its default zero value.
     static const int base[] = {5, 10, 20, 35, 60, 100};
     const int grade = ResultGrade(fields);
     const int difficultyBonus = fields.difficulty > 0 ? fields.difficulty * 5 : 0;
     const int clearGmp = base[grade];
     const int total = clearGmp + difficultyBonus;
-    return std::string("{\"ATotalGmp\":") + std::to_string(total)
+    return std::string("{\"star\":0")
+        + ",\"stop_point\":0"
+        + ",\"arrival_time\":0"
+        + ",\"ecological_drive\":0"
+        + ",\"near_stop\":0"
+        + ",\"perfect_stop\":0"
+        + ",\"perfect_double\":0"
+        + ",\"update_high_score\":0"
+        + ",\"clear\":" + std::to_string(clearGmp)
+        + ",\"ratio\":1.0"
+        + ",\"total_meister_point\":" + std::to_string(totalMeisterPoint)
+        // Keep the earlier diagnostic fields as harmless compatibility data.
+        + ",\"ATotalGmp\":" + std::to_string(total)
         + ",\"DifficultyBonus\":" + std::to_string(difficultyBonus)
         + ",\"ClearGmp\":" + std::to_string(clearGmp)
         + ",\"HighScoreUpdatedGmp\":0"
@@ -1063,7 +1075,7 @@ std::string GameTotalJson(ContentDb& db, const Fields& fields, int previousMeist
         + ",\"clear_flag\":" + (cleared ? "true" : "false")
         + ",\"high_score\":false,\"realmode\":false,\"change_title\":false"
         + ",\"driver_rank\":0,\"exp_mileage\":" + std::to_string(player.mileage)
-        + ",\"operation_reward\":" + OperationRewardJson(fields)
+        + ",\"operation_reward\":" + OperationRewardJson(fields, player.totalMeisterPoint)
         + ",\"meister_point\":" + std::to_string(player.meisterPoint)
         + ",\"total_meister_point\":" + std::to_string(player.totalMeisterPoint)
         + ",\"prev_meister_rank\":" + std::to_string(previousMeisterRank)
@@ -1077,7 +1089,11 @@ std::string StartPlayingJson(ContentDb& db, int64_t playerId)
 {
     const PlayerRow player = db.PlayerById(playerId);
     return std::string("{\"prev_meister_rank\":") + std::to_string(player.meisterRank)
-        + ",\"operation_reward\":{\"ATotalGmp\":0,\"DifficultyBonus\":0,\"ClearGmp\":0,"
+        + ",\"operation_reward\":{\"star\":0,\"stop_point\":0,\"arrival_time\":0,"
+        + "\"ecological_drive\":0,\"near_stop\":0,\"perfect_stop\":0,\"perfect_double\":0,"
+        + "\"update_high_score\":0,\"clear\":0,\"ratio\":1.0,"
+        + "\"total_meister_point\":" + std::to_string(player.totalMeisterPoint)
+        + ",\"ATotalGmp\":0,\"DifficultyBonus\":0,\"ClearGmp\":0,"
         + "\"HighScoreUpdatedGmp\":0,\"PerfectDoubleGmp\":0,\"PerfectStopGmp\":0,"
         + "\"NearStopGmp\":0,\"EcologicalDriveGmp\":0,\"ArrivalTimeGmp\":0,"
         + "\"StopPointGmp\":0,\"TotalStarGmp\":0}"
