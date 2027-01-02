@@ -1094,7 +1094,7 @@ std::string StartPlayingJson(ContentDb& db, int64_t playerId)
         + ",\"operation_reward\":{\"star\":0,\"stop_point\":0,\"arrival_time\":0,"
         + "\"ecological_drive\":0,\"near_stop\":0,\"perfect_stop\":0,\"perfect_double\":0,"
         + "\"update_high_score\":0,\"clear\":0,\"ratio\":1.0,"
-        + "\"total_meister_point\":" + std::to_string(player.totalMeisterPoint)
+        + "\"total_meister_point\":" + std::to_string(0)
         + ",\"ATotalGmp\":0,\"DifficultyBonus\":0,\"ClearGmp\":0,"
         + "\"HighScoreUpdatedGmp\":0,\"PerfectDoubleGmp\":0,\"PerfectStopGmp\":0,"
         + "\"NearStopGmp\":0,\"EcologicalDriveGmp\":0,\"ArrivalTimeGmp\":0,"
