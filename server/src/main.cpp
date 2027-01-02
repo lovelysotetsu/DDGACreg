@@ -788,7 +788,8 @@ int ResultGrade(const Fields& fields)
         !JsonExtract(fields.body, "max_score", maximum))
         return 0;
     return GradeIndex(JsonInt(JsonLookup(score, "Total"), 0),
-                      JsonInt(JsonLookup(maximum, "Total"), 0));
+                      JsonInt(JsonLookup(maximum, "Total"), 0),
+                      fields.missionId == 3);
 }
 
 std::string ResultRankJson(const Fields& fields, bool mission)
@@ -802,13 +803,15 @@ std::string ResultRankJson(const Fields& fields, bool mission)
     for (int i = 0; i < 5; ++i) {
         if (i) out += ',';
         const int grade = GradeIndex(JsonInt(JsonLookup(score, keys[i]), 0),
-                                     JsonInt(JsonLookup(maximum, keys[i]), 0));
+                                     JsonInt(JsonLookup(maximum, keys[i]), 0),
+                                     fields.missionId == 3);
         out += std::string("\"") + keys[i] + "\":\"" + GradeName(grade) + "\"";
     }
     if (mission)
         out += ",\"DelayRecoveryTime\":\"D\"";
     const int total = GradeIndex(JsonInt(JsonLookup(score, "Total"), 0),
-                                 JsonInt(JsonLookup(maximum, "Total"), 0));
+                                 JsonInt(JsonLookup(maximum, "Total"), 0),
+                                 fields.missionId == 3);
     out += std::string(",\"Total\":\"") + GradeName(total) + "\"}";
     return out;
 }
