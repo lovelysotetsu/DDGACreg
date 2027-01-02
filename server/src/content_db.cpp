@@ -1,5 +1,6 @@
 #include "content_db.h"
 #include "game_catalog.h"
+#include "meister_rank.h"
 #include "json_scan.h"
 
 #include "sqlite3.h"
