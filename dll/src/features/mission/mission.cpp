@@ -11,6 +11,8 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
+#include <vector>
 
 // A card swipe logs in before the mode buttons. Login writes
 // playable_mission at +120 (count +128) and leaves the release map at +200
@@ -37,12 +39,13 @@
 // (sub_140225930) copy the login arrays with the same allocators. Those two
 // are synthesized only while both counts are zero.
 //
-// MissionData also has 37 Debug rows. The blueprint calls SetNormalMission
-// only for isNormalMode rows, so those 37 never reach the line list. After
-// SetMission stores one, the hook calls SetNormalMission (sub_1401D0530).
-// That copies the game's own row, station text included. The line screen
-// filters on the category byte, so the new row then takes the category of
-// another mission on the same line and is marked normal.
+// MissionData also has 37 Debug rows and 194 selectable route-interval rows
+// (2-6 sections). The blueprint calls SetNormalMission only for
+// isNormalMode rows, so neither group reaches the normal line list. After
+// SetMission stores a row in its map, SetNormalMission (sub_1401D0530) copies
+// the game's own row, including station text. Debug rows need a donor category;
+// interval rows already have their correct category and only need the
+// isNormalMode byte changed to 1.
 //
 // Image base in IDA is 0x140000000. Runtime addresses are module base + RVA.
 
@@ -73,14 +76,20 @@ constexpr int kNormalMissionData = 0x168;
 constexpr int kNormalMissionCount = 0x170;
 
 constexpr int kPlayableCount = 128;
+constexpr int kPlayableData = 120;
 constexpr int kRealModeCount = 144;
+constexpr int kRealModeData = 136;
 constexpr int kDifficultyCount = 4;
 constexpr int kRecordBytes = 48;
 
 constexpr std::size_t kMissionCount = sizeof(kGameMissionNumbers) / sizeof(kGameMissionNumbers[0]);
 constexpr std::size_t kDebugMissionCount =
     sizeof(kDebugMissionNumbers) / sizeof(kDebugMissionNumbers[0]);
+constexpr std::size_t kIntervalMissionCount =
+    sizeof(kIntervalMissionNumbers) / sizeof(kIntervalMissionNumbers[0]);
+constexpr std::size_t kIntervalMaskCount = (kIntervalMissionCount + 63) / 64;
 static_assert(kDebugMissionCount > 0 && kDebugMissionCount <= 64, "debug mission bitset");
+static_assert(kIntervalMissionCount > 0 && kIntervalMissionCount <= 256, "interval mission bitset");
 
 constexpr bool CatalogIsSorted()
 {
@@ -152,9 +161,21 @@ SetNormalMissionFn g_setNormalMission = nullptr;
 GetNormalMissionFn g_originalGetNormal = nullptr;
 std::atomic<int> g_reportedApply{0};
 std::atomic<unsigned long long> g_debugAdded{0};
+std::atomic<std::uint64_t> g_intervalAdded[kIntervalMaskCount]{};
 std::atomic<int> g_reportedDebug{0};
 std::atomic<int> g_reportedDebugFault{0};
+std::atomic<int> g_reportedIntervals{0};
+std::atomic<int> g_intervalReportAttempts{0};
 int g_debugDepth = 0;
+
+// The UObject passed to GetPlayableMissionData can be short-lived or reused
+// by the game's menu code. Keep a value snapshot of the login arrays instead
+// of retaining a raw UObject pointer across menu transitions.
+std::mutex g_profileMutex;
+std::atomic<bool> g_unlockAll{false};
+std::vector<PlayableRecord> g_profileRows;
+std::vector<int> g_profileRealModes;
+bool g_profileCaptured = false;
 
 // Index into the normal-mode table after SetNormalMission appends one row.
 // numberAt8 and line are checked again later: the array can move, and a
@@ -203,7 +224,7 @@ const unsigned char kApplyMissionPrologue[] = {
 const unsigned char kSetMissionPrologue[] = {
     0x48, 0x89, 0x5C, 0x24, 0x18, 0x48, 0x89, 0x74, 0x24, 0x20, 0x89, 0x54, 0x24, 0x10, 0x57, 0x48};
 const unsigned char kSetNormalMissionPrologue[] = {
-    0x55, 0x48, 0x8D, 0x6C, 0x24, 0xA9, 0x48, 0x81, 0xEC, 0xC0, 0x00, 0x00, 0x00};
+    0x40, 0x55, 0x48, 0x8D, 0x6C, 0x24, 0xA9, 0x48, 0x81, 0xEC, 0xC0, 0x00, 0x00, 0x00};
 const unsigned char kGetNormalMissionPrologue[] = {
     0x48, 0x8B, 0xC2, 0x48, 0x8D, 0x91, 0x68, 0x01, 0x00, 0x00};
 
@@ -275,7 +296,7 @@ bool CatalogContains(int mission)
 void ReportReleased()
 {
     if (g_reportedEmpty.exchange(1, std::memory_order_relaxed) == 0)
-        LOG("Release map missed; releasing the built-in catalog (%zu)", kMissionCount);
+        LOG("Release map missed; releasing the card's own rows");
 }
 
 void ReportReleaseList(int count)
@@ -283,7 +304,7 @@ void ReportReleaseList(int count)
     if (count <= 0)
     {
         if (g_reportedReleaseFill.exchange(1, std::memory_order_relaxed) == 0)
-            LOG("Release list was empty; filled the built-in catalog (%zu)", kMissionCount);
+            LOG("Release list was empty; filled it from the card");
         return;
     }
     if (g_reportedReleaseSeen.exchange(1, std::memory_order_relaxed) == 0)
@@ -292,7 +313,7 @@ void ReportReleaseList(int count)
 
 // Same record the release-list copy writes: vtable, mission, difficulty, then
 // the score ints. The caller destroys the buffer; scores stay zero.
-bool FillCatalogRecords(ScriptArray* array)
+[[maybe_unused]] bool FillCatalogRecords(ScriptArray* array)
 {
     array->data = nullptr;
     array->count = 0;
@@ -324,11 +345,343 @@ bool FillCatalogRecords(ScriptArray* array)
     return true;
 }
 
+// The login arrays live at player+120 (records, stride 48), with their counts
+// at +128. Read defensively: a wrong offset must not become a garbage list.
+bool ReadPlayableRows(const void* self, const PlayableRecord** rows, int* count)
+{
+    *rows = nullptr;
+    *count = 0;
+    if (self == nullptr)
+        return false;
+    __try
+    {
+        const auto* bytes = static_cast<const unsigned char*>(self);
+        const int total = *reinterpret_cast<const int*>(bytes + kPlayableCount);
+        const void* data = *reinterpret_cast<void* const*>(bytes + kPlayableData);
+        if (total <= 0 || total > 8192 || data == nullptr)
+            return false;
+        const auto* records = static_cast<const PlayableRecord*>(data);
+        const int probe = total < 8 ? total : 8;
+        for (int i = 0; i < probe; ++i)
+        {
+            if (!CatalogContains(records[i].mission))
+                return false;
+        }
+        *rows = records;
+        *count = total;
+        return true;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return false;
+    }
+}
+
+// Keep structured exception handling in a small helper with no local
+// C++ objects that require unwinding (MSVC C2712).
+bool ReadRealModeIds(const void* self, std::vector<int>* modes)
+{
+    if (self == nullptr || modes == nullptr)
+        return false;
+    __try
+    {
+        const auto* bytes = static_cast<const unsigned char*>(self);
+        const int realCount = *reinterpret_cast<const int*>(bytes + kRealModeCount);
+        const void* realData = *reinterpret_cast<void* const*>(bytes + kRealModeData);
+        if (realCount < 0 || realCount > 8192)
+            return false;
+        if (realCount == 0)
+            return true;
+        if (realData == nullptr)
+            return false;
+
+        const auto* values = static_cast<const int*>(realData);
+        modes->reserve(static_cast<std::size_t>(realCount));
+        for (int i = 0; i < realCount; ++i)
+        {
+            if (!CatalogContains(values[i]))
+                return false;
+            modes->push_back(values[i]);
+        }
+        return true;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        modes->clear();
+        return false;
+    }
+}
+
+void CapturePlayableProfile(const void* self)
+{
+    const PlayableRecord* rows = nullptr;
+    int count = 0;
+    if (!ReadPlayableRows(self, &rows, &count))
+        return;
+
+    std::vector<PlayableRecord> copied;
+    copied.reserve(static_cast<std::size_t>(count));
+    for (int i = 0; i < count; ++i)
+    {
+        if (!CatalogContains(rows[i].mission) || rows[i].difficulty >= kDifficultyCount)
+            return;
+        copied.push_back(rows[i]);
+    }
+
+    std::vector<int> realModes;
+    ReadRealModeIds(self, &realModes);
+
+    std::lock_guard<std::mutex> lock(g_profileMutex);
+    g_profileRows.swap(copied);
+    g_profileRealModes.swap(realModes);
+    g_profileCaptured = true;
+}
+
+bool SnapshotPlayableRows(std::vector<PlayableRecord>& rows)
+{
+    std::lock_guard<std::mutex> lock(g_profileMutex);
+    if (!g_profileCaptured || g_profileRows.empty())
+        return false;
+    rows = g_profileRows;
+    return true;
+}
+
+bool SnapshotRealModes(std::vector<int>& modes)
+{
+    std::lock_guard<std::mutex> lock(g_profileMutex);
+    if (!g_profileCaptured)
+        return false;
+    modes = g_profileRealModes;
+    return true;
+}
+
+// Copy the card's own rows, so the release list reports what was earned and
+// nothing else. A played mission no longer re-announces the whole catalog.
+bool FillRecordsFromPlayable(const void* self, ScriptArray* array)
+{
+    (void)self;
+    std::vector<PlayableRecord> rows;
+    if (g_resizeRecords == nullptr || !SnapshotPlayableRows(rows))
+        return false;
+    const int total = static_cast<int>(rows.size());
+    array->data = nullptr;
+    array->count = total;
+    array->max = 0;
+    g_resizeRecords(array, total, 0);
+    if (array->data == nullptr)
+    {
+        array->count = 0;
+        array->max = 0;
+        return false;
+    }
+    auto* records = static_cast<PlayableRecord*>(array->data);
+    for (int i = 0; i < total; ++i)
+    {
+        PlayableRecord record = rows[static_cast<std::size_t>(i)];
+        record.vtable = g_recordVtable;
+        records[i] = record;
+    }
+    return true;
+}
+
+// MissionNumber / 10000 is the train line the mission command asks for; the
+// numbers below 10000 belong to line 1. Same rule as the catalog tool.
+int MissionLine(int number)
+{
+    const int prefix = number / 10000;
+    return prefix == 0 ? 1 : prefix;
+}
+
+// A card with no rows starts where the cabinet does: the first mission of
+// every line, easiest difficulty only.
+// A card with no rows starts where the cabinet does: the first mission of
+// every line, easiest difficulty only.
+int StarterMissionNumbers(int* out, int capacity)
+{
+    int total = 0;
+    int lastLine = -1;
+    for (const int mission : kNormalMissionNumbers)
+    {
+        const int line = MissionLine(mission);
+        if (line == lastLine)
+            continue;
+        lastLine = line;
+        if (total < capacity)
+            out[total++] = mission;
+    }
+    return total;
+}
+
+bool FillStarterRecords(ScriptArray* array)
+{
+    int starters[32] = {};
+    const int total = StarterMissionNumbers(starters, static_cast<int>(sizeof(starters) / sizeof(starters[0])));
+    if (total == 0)
+        return false;
+    array->data = nullptr;
+    array->count = total;
+    array->max = 0;
+    g_resizeRecords(array, total, 0);
+    if (array->data == nullptr)
+    {
+        array->count = 0;
+        array->max = 0;
+        return false;
+    }
+    auto* records = static_cast<PlayableRecord*>(array->data);
+    for (int i = 0; i < total; ++i)
+    {
+        PlayableRecord record{};
+        record.vtable = g_recordVtable;
+        record.mission = starters[i];
+        record.difficulty = 0; // Easy. The screen asks with 0, so match it.
+        record.rank = 1;       // EScoreRankType D; nothing played yet.
+        records[i] = record;
+    }
+    return true;
+}
+
+// The two release-list copies do not receive the same object: the getter is
+// handed the player, the copy is handed the mission object. Remember the
+// player from the login list calls so both can read the card's rows.
+std::atomic<const void*> g_playerProfile{nullptr};
+
+const void* PlayerForRecords(const void* self)
+{
+    const void* cached = g_playerProfile.load(std::memory_order_relaxed);
+    return cached != nullptr ? cached : self;
+}
+
+bool FillCardRecords(const void* self, ScriptArray* array)
+{
+    if (FillRecordsFromPlayable(self, array))
+    {
+        LOG("mission list: %d rows from the card, first %d/%d", array->count,
+            static_cast<const PlayableRecord*>(array->data)[0].mission,
+            static_cast<int>(static_cast<const PlayableRecord*>(array->data)[0].difficulty));
+        return true;
+    }
+    if (!FillStarterRecords(array))
+        return false;
+    LOG("mission list: card unreadable, %d starter rows at difficulty 0", array->count);
+    return true;
+}
+
+// Temporary: show what the line screen asks for and what we answer.
+std::atomic<int> g_queryCheck{0};
+std::atomic<int> g_queryPlayable{0};
+std::atomic<int> g_queryReal{0};
+std::atomic<int> g_dumpedTable{0};
+
+void LogQuery(std::atomic<int>& seen, const char* hook, int mission, int difficulty, int verdict)
+{
+    const int index = seen.fetch_add(1, std::memory_order_relaxed);
+    if (index < 400)
+        LOG("mission query %s #%d mission=%d difficulty=%d verdict=%d",
+            hook, index, mission, difficulty, verdict);
+}
+
+// Row layout of the table the line screen reads: mission number at +8, line
+// type at +0x6D, category at +0xD, isNormalMode at +0x94.
+void DumpBuiltInTable(const void* self)
+{
+    if (g_dumpedTable.exchange(1) != 0 || self == nullptr)
+        return;
+    __try
+    {
+        // Some callers hand over the mission object, others the player. The
+        // table count decides: the player reaches it through +0x68.
+        const void* missionObject = self;
+        if (*reinterpret_cast<const int*>(
+                static_cast<const unsigned char*>(missionObject) + kNormalMissionCount) <= 0)
+            missionObject = *reinterpret_cast<void* const*>(
+                static_cast<const unsigned char*>(self) + kMissionObject);
+        if (missionObject == nullptr)
+        {
+            LOG("built-in table: no mission object");
+            return;
+        }
+        const auto* bytes = static_cast<const unsigned char*>(missionObject);
+        const int count = *reinterpret_cast<const int*>(bytes + kNormalMissionCount);
+        const void* data = *reinterpret_cast<void* const*>(bytes + kNormalMissionData);
+        LOG("built-in table: count=%d", count);
+        if (data == nullptr || count <= 0 || count > 4096)
+            return;
+        const int limit = count < 120 ? count : 120;
+        for (int i = 0; i < limit; ++i)
+        {
+            const auto* row = static_cast<const unsigned char*>(data) + i * kNormalMissionStride;
+            LOG("built-in row %d: mission=%d line=%d category=%d normal=%d", i,
+                *reinterpret_cast<const int*>(row + kMissionNumberOffset),
+                static_cast<int>(row[kLineTypeOffset]),
+                static_cast<int>(row[kCategoryOffset]),
+                static_cast<int>(row[kIsNormalModeOffset]));
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        LOG("built-in table: read failed");
+    }
+}
+
+// The line screen lists the game's built-in missions and asks these per
+// mission checks whether each one is open. They used to answer "yes" for the
+// whole catalog, which is why every line showed everything as new and open.
+// Answer from the card instead: the login rows, or the beginner set when the
+// card has none. `difficulty` is the login spelling (1..4); pass 0 for any.
+bool CardHoldsMission(int mission, int difficulty)
+{
+    // UnlockAll is a client-side availability override. The server can send
+    // the complete catalog, but the game's per-mission predicate still checks
+    // the card's earned rows; bypass that check only when explicitly enabled.
+    if (g_unlockAll.load(std::memory_order_relaxed))
+        return CatalogContains(mission);
+    std::vector<PlayableRecord> rows;
+    if (SnapshotPlayableRows(rows))
+    {
+        for (const PlayableRecord& row : rows)
+        {
+            if (row.mission != mission)
+                continue;
+            if (difficulty <= 0 || row.difficulty == difficulty)
+                return true;
+        }
+        return false;
+    }
+    if (difficulty != 0)
+        return false;
+    int starters[32] = {};
+    const int count = StarterMissionNumbers(starters, static_cast<int>(sizeof(starters) / sizeof(starters[0])));
+    for (int i = 0; i < count; ++i)
+    {
+        if (starters[i] == mission)
+            return true;
+    }
+    return false;
+}
+
+// Real mode numbers live at player+136, count at +144, one int each.
+bool CardHoldsRealMode(int mission)
+{
+    if (g_unlockAll.load(std::memory_order_relaxed))
+        return CatalogContains(mission);
+    if (mission <= 0)
+        return false;
+    std::vector<int> numbers;
+    if (!SnapshotRealModes(numbers))
+        return false;
+    return std::find(numbers.begin(), numbers.end(), mission) != numbers.end();
+}
+
 char __fastcall CheckReleaseMissionDetour(void* self, int mission, unsigned char hasProfessional)
 {
     TraceCall(g_traceCheck, "CheckReleaseMission", self);
     const char released = g_originalCheckRelease(self, mission, hasProfessional);
     if (released || self == nullptr || !CatalogContains(mission))
+        return released;
+    const bool held = CardHoldsMission(mission, 0);
+    LogQuery(g_queryCheck, "CheckReleaseMission", mission, -1, held ? 1 : 0);
+    if (!held)
         return released;
     ReportReleased();
     return 1;
@@ -336,9 +689,16 @@ char __fastcall CheckReleaseMissionDetour(void* self, int mission, unsigned char
 
 char __fastcall GetPlayableMissionDetour(void* self, int mission, unsigned char difficulty, void* out)
 {
+    // The per-mission query's self is a short-lived lookup object, not the
+    // player profile. Never cache it: doing so replaces the login profile
+    // (which owns the full playable_mission array) with an unrelated object.
     TraceCall(g_tracePlayable, "GetPlayableMission", self);
     const char found = g_originalMission(self, mission, difficulty, out);
     if (found || self == nullptr || difficulty >= kDifficultyCount || !CatalogContains(mission))
+        return found;
+    const bool held = CardHoldsMission(mission, static_cast<int>(difficulty));
+    LogQuery(g_queryPlayable, "GetPlayableMission", mission, static_cast<int>(difficulty), held ? 1 : 0);
+    if (!held)
         return found;
     // The miss path already wrote the mission number and difficulty into out.
     ReportReleased();
@@ -350,6 +710,10 @@ bool __fastcall GetPlayableRealModeDetour(void* self, int mission)
     const bool found = g_originalRealMode(self, mission);
     if (found || self == nullptr || !CatalogContains(mission))
         return found;
+    const bool held = CardHoldsRealMode(mission);
+    LogQuery(g_queryReal, "GetPlayableRealMode", mission, -1, held ? 1 : 0);
+    if (!held)
+        return found;
     ReportReleased();
     return true;
 }
@@ -357,11 +721,32 @@ bool __fastcall GetPlayableRealModeDetour(void* self, int mission)
 void* __fastcall GetPlayableMissionDataDetour(void* self, void* out)
 {
     TraceCall(g_traceMissionData, "GetPlayableMissionData", self);
+    if (self != nullptr)
+    {
+        DumpBuiltInTable(self);
+
+        // On this game build the object passed here owns the login
+        // playable_mission array (the 2026-12-27 trace reports 424 rows for
+        // UnlockAll=1). Capture it only after validating its array contents.
+        const PlayableRecord* rows = nullptr;
+        int count = 0;
+        if (ReadPlayableRows(self, &rows, &count))
+        {
+            CapturePlayableProfile(self);
+            g_playerProfile.store(self, std::memory_order_relaxed);
+            LOG("mission profile captured from GetPlayableMissionData: %d rows, first %d/%d",
+                count, rows[0].mission, static_cast<int>(rows[0].difficulty));
+        }
+        else
+        {
+            LOG("mission profile candidate rejected at GetPlayableMissionData");
+        }
+    }
     if (self == nullptr || out == nullptr || !ProfileHasNoRelease(self) || g_resizeRecords == nullptr)
         return g_originalMissionData(self, out);
 
     // Match sub_140225870: count is stored before the allocator, which writes max.
-    if (!FillCatalogRecords(static_cast<ScriptArray*>(out)))
+    if (!FillCardRecords(self, static_cast<ScriptArray*>(out)))
     {
         LOG("ERROR: offline mission list was not allocated");
         return out;
@@ -372,27 +757,17 @@ void* __fastcall GetPlayableMissionDataDetour(void* self, void* out)
 
 void* __fastcall GetPlayableRealModeListDetour(void* self, void* out)
 {
-    if (self == nullptr || out == nullptr || !ProfileHasNoRelease(self) || g_resizeInts == nullptr)
-        return g_originalRealModeList(self, out);
-
-    auto* array = static_cast<ScriptArray*>(out);
-    const int total = static_cast<int>(kMissionCount);
-    array->data = nullptr;
-    array->count = total;
-    array->max = 0;
-    g_resizeInts(array, total, 0);
-    if (array->data == nullptr)
+    const PlayableRecord* profileRows = nullptr;
+    int profileCount = 0;
+    if (ReadPlayableRows(self, &profileRows, &profileCount))
     {
-        array->count = 0;
-        array->max = 0;
-        LOG("ERROR: offline real-mode list was not allocated");
-        return out;
+        CapturePlayableProfile(self);
+        g_playerProfile.store(self, std::memory_order_relaxed);
     }
-    auto* numbers = static_cast<int*>(array->data);
-    for (std::size_t i = 0; i < kMissionCount; ++i)
-        numbers[i] = kGameMissionNumbers[i];
-    ReportReleased();
-    return out;
+    // The login response already contains the authoritative playable_realmode
+    // array. Do not replace it with an empty list merely because the separate
+    // release-map bitset is empty on this game build.
+    return g_originalRealModeList(self, out);
 }
 
 void* __fastcall GetReleaseMissionListDetour(void* self, void* out)
@@ -402,6 +777,10 @@ void* __fastcall GetReleaseMissionListDetour(void* self, void* out)
     const void* missionObject = nullptr;
     if (self != nullptr)
     {
+        const PlayableRecord* profileRows = nullptr;
+        int profileCount = 0;
+        if (ReadPlayableRows(self, &profileRows, &profileCount))
+            g_playerProfile.store(self, std::memory_order_relaxed);
         missionObject = *reinterpret_cast<void* const*>(
             static_cast<const unsigned char*>(self) + kMissionObject);
     }
@@ -411,7 +790,7 @@ void* __fastcall GetReleaseMissionListDetour(void* self, void* out)
         ReportReleaseList(count);
         return g_originalReleaseList(self, out);
     }
-    if (!FillCatalogRecords(static_cast<ScriptArray*>(out)))
+    if (!FillCardRecords(self, static_cast<ScriptArray*>(out)))
     {
         LOG("ERROR: release list was not allocated");
         return out;
@@ -430,7 +809,8 @@ void* __fastcall CopyReleaseMissionListDetour(void* self, void* out)
         ReportReleaseList(count);
         return g_originalCopyRelease(self, out);
     }
-    if (!FillCatalogRecords(static_cast<ScriptArray*>(out)))
+    // `self` here is the mission object, so the player comes from the cache.
+    if (!FillCardRecords(PlayerForRecords(nullptr), static_cast<ScriptArray*>(out)))
     {
         LOG("ERROR: release list was not allocated");
         return out;
@@ -696,6 +1076,91 @@ void AppendDebugMission(void* self, int index)
     RememberDebugRow(index, data, before);
 }
 
+bool NormalTableHasMission(unsigned char* data, int count, int mission)
+{
+    if (data == nullptr || count <= 0)
+        return false;
+    for (int i = 0; i < count; ++i) {
+        const unsigned char* row = data + static_cast<std::size_t>(i) * kNormalMissionStride;
+        if (*reinterpret_cast<const std::int32_t*>(row + kMissionNumberOffset) == mission)
+            return true;
+    }
+    return false;
+}
+
+// Append an interval mission from the game's SetMission map. Its category,
+// line type, section count and station strings are already correct in MissionData.
+int AppendIntervalMission(void* self, int index)
+{
+    if (index < 0 || static_cast<std::size_t>(index) >= kIntervalMissionCount)
+        return 0;
+    const std::uint64_t mask = std::uint64_t{1} << (index % 64);
+    std::atomic<std::uint64_t>& bucket = g_intervalAdded[index / 64];
+    if ((bucket.fetch_or(mask, std::memory_order_acq_rel) & mask) != 0)
+        return 2;
+
+    if (g_setNormalMission == nullptr) {
+        bucket.fetch_and(~mask, std::memory_order_acq_rel);
+        return 0;
+    }
+    int before = 0;
+    unsigned char* beforeData = nullptr;
+    if (!ReadNormalTable(self, &beforeData, &before) || before < 106 || beforeData == nullptr) {
+        bucket.fetch_and(~mask, std::memory_order_acq_rel);
+        return 0;
+    }
+
+    const int mission = kIntervalMissionNumbers[index];
+    if (NormalTableHasMission(beforeData, before, mission))
+        return 2;
+
+    g_setNormalMission(self, mission);
+    int after = 0;
+    unsigned char* data = nullptr;
+    if (!ReadNormalTable(self, &data, &after) || after != before + 1 || data == nullptr) {
+        bucket.fetch_and(~mask, std::memory_order_acq_rel);
+        return 0;
+    }
+
+    unsigned char* row = data + static_cast<std::size_t>(before) * kNormalMissionStride;
+    if (*reinterpret_cast<std::int32_t*>(row + kMissionNumberOffset) != mission) {
+        bucket.fetch_and(~mask, std::memory_order_acq_rel);
+        return 0;
+    }
+    // Preserve the interval's category and route fields, but expose it to the
+    // normal-mode line screen just like the built-in normal missions.
+    row[kIsNormalModeOffset] = 1;
+    return 1;
+}
+
+void EnsureIntervalMissionsListed(void* self)
+{
+    if (self == nullptr || g_setNormalMission == nullptr)
+        return;
+    int appended = 0, alreadyPresent = 0, missing = 0;
+    int firstMissing = -1;
+    for (int i = 0; i < static_cast<int>(kIntervalMissionCount); ++i) {
+        const int result = AppendIntervalMission(self, i);
+        if (result == 1) ++appended;
+        else if (result == 2) ++alreadyPresent;
+        else {
+            ++missing;
+            if (firstMissing < 0) firstMissing = kIntervalMissionNumbers[i];
+        }
+    }
+    unsigned char* data = nullptr;
+    int count = 0;
+    if (!ReadNormalTable(self, &data, &count))
+        count = -1;
+    const int attempt = g_intervalReportAttempts.fetch_add(1, std::memory_order_relaxed);
+    if (missing == 0 || attempt == 0 || appended > 0) {
+        if (missing == 0 || g_reportedIntervals.exchange(1, std::memory_order_relaxed) == 0) {
+            LOG("Normal interval rows appended %d, already present %d, unavailable %d of %zu; table %d; first missing %d",
+                appended, alreadyPresent, missing, kIntervalMissionCount, count, firstMissing);
+        }
+    }
+}
+
 void ReclassifyDebugRows(void* self)
 {
     unsigned char* data = nullptr;
@@ -770,6 +1235,10 @@ void ClearDebugMissionRows()
     g_reportedDebugFault.store(0, std::memory_order_relaxed);
     for (std::size_t i = 0; i < kDebugMissionCount; ++i)
         g_debugSlots[i].live = false;
+    for (std::size_t i = 0; i < kIntervalMaskCount; ++i)
+        g_intervalAdded[i].store(0, std::memory_order_relaxed);
+    g_reportedIntervals.store(0, std::memory_order_relaxed);
+    g_intervalReportAttempts.store(0, std::memory_order_relaxed);
 }
 
 void EnsureDebugListed(void* self)
@@ -783,12 +1252,15 @@ void EnsureDebugListed(void* self)
             AppendDebugMission(self, i);
         ReclassifyDebugRows(self);
         ReportDebugMissions(self);
+        EnsureIntervalMissionsListed(self);
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
         if (g_reportedDebugFault.exchange(1, std::memory_order_relaxed) == 0)
             LOG("ERROR: debug mission list update failed");
         ReleaseUnstoredDebugBits();
+        for (std::size_t i = 0; i < kIntervalMaskCount; ++i)
+            g_intervalAdded[i].store(0, std::memory_order_relaxed);
     }
     g_debugDepth = 0;
 }
@@ -839,6 +1311,7 @@ void __fastcall ApplyMissionDataDetour(void* self, void* incoming)
         {
             LOG("ApplyMissionData kept %d built-in rows; incoming count %d",
                 selfCount, incomingCount);
+            DumpBuiltInTable(self);
         }
         return;
     }
@@ -930,6 +1403,29 @@ void Mission_Install(const wchar_t* moduleDir)
         return;
     if (installed.exchange(1) != 0)
         return;
+
+    // Read the same Content switch used by the local server. The server-side
+    // catalog alone is insufficient: the cabinet also runs per-mission
+    // availability checks against the card's earned rows.
+    {
+        std::wstring path = moduleDir;
+        path += L"\\config.ini";
+        const bool unlockAll = GetPrivateProfileIntW(L"Content", L"UnlockAll", 0, path.c_str()) != 0;
+        g_unlockAll.store(unlockAll, std::memory_order_relaxed);
+        LOG("Mission UnlockAll=%d", unlockAll ? 1 : 0);
+    }
+
+    // [Mission] Enabled=0 leaves the game's own mission handling alone. Used to
+    // tell a hook problem apart from a card-data problem.
+    {
+        std::wstring path = moduleDir;
+        path += L"\\config.ini";
+        if (GetPrivateProfileIntW(L"Mission", L"Enabled", 1, path.c_str()) == 0)
+        {
+            LOG("Mission hooks disabled by [Mission] Enabled=0");
+            return;
+        }
+    }
 
     if (!InstallMissionHooks())
     {
